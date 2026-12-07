@@ -37,6 +37,11 @@ module gpu_videoout
    logic       [9:0] DisplayOffsetX;
    logic       [8:0] DisplayOffsetY = '0;
    logic       [9:0] vDisplayStart;
+   logic       [9:0] vDisplayEnd;
+   logic       [9:0] DisplayAdjustY   = '0;
+   logic      [10:0] DisplayLineCount = '0;
+   logic             blankLine        = 1'b0;
+   logic      [63:0] lineram_din;
 
    pGPU::tvideoout_request videoout_request_clk2x;
    logic      [10:0] videoout_readAddr;
@@ -101,25 +106,46 @@ module gpu_videoout
    assign DisplayOffsetX = videoout_settings.vramRange[9:0];
 
    assign vDisplayStart  = videoout_settings.vDisplayRange[9:0];
+   assign vDisplayEnd    = videoout_settings.vDisplayRange[19:10];
+
+   // lines pushed past the end of the display by the vertical offset adjustment are shown black
+   assign lineram_din = blankLine ? 64'd0 : vram_DOUT;
 
    always_ff @(posedge clk2x) begin
 
       // display offset is adjusted if display start is below typical line for CRTs
       DisplayOffsetY <= videoout_settings.vramRange[18:10];
+      DisplayAdjustY <= '0;
       if (videoout_settings.GPUSTAT_PalVideoMode && !videoout_settings.pal60) begin
          if (vDisplayStart < 10'd19) begin
-            if (videoout_settings.GPUSTAT_VerRes && videoout_settings.GPUSTAT_VertInterlace)
+            if (videoout_settings.GPUSTAT_VerRes && videoout_settings.GPUSTAT_VertInterlace) begin
                DisplayOffsetY <= 9'(videoout_settings.vramRange[18:10] + (10'd19 - vDisplayStart) * 2);
-            else
+               DisplayAdjustY <= 10'((10'd19 - vDisplayStart) * 2);
+            end else begin
                DisplayOffsetY <= 9'(videoout_settings.vramRange[18:10] + (10'd19 - vDisplayStart));
+               DisplayAdjustY <= 10'd19 - vDisplayStart;
+            end
          end
       end else begin
          if (vDisplayStart < 10'd16) begin
-            if (videoout_settings.GPUSTAT_VerRes && videoout_settings.GPUSTAT_VertInterlace)
+            if (videoout_settings.GPUSTAT_VerRes && videoout_settings.GPUSTAT_VertInterlace) begin
                DisplayOffsetY <= 9'(videoout_settings.vramRange[18:10] + (10'd16 - vDisplayStart) * 2);
-            else
+               DisplayAdjustY <= 10'((10'd16 - vDisplayStart) * 2);
+            end else begin
                DisplayOffsetY <= 9'(videoout_settings.vramRange[18:10] + (10'd16 - vDisplayStart));
+               DisplayAdjustY <= 10'd16 - vDisplayStart;
+            end
          end
+      end
+
+      // number of displayed lines (in VRAM lines)
+      if (vDisplayEnd > vDisplayStart) begin
+         if (videoout_settings.GPUSTAT_VerRes)
+            DisplayLineCount <= {vDisplayEnd - vDisplayStart, 1'b0};
+         else
+            DisplayLineCount <= {1'b0, vDisplayEnd - vDisplayStart};
+      end else begin
+         DisplayLineCount <= '1;
       end
 
       if (state == WAITREAD || state == WAITREAD2) begin
@@ -166,6 +192,9 @@ module gpu_videoout
                   lineAct   <= videoout_request_clk2x.lineInNext;
                   reqPosX   <= DisplayOffsetX;
                   reqPosY   <= videoout_request_clk2x.lineInNext + DisplayOffsetY;
+                  blankLine <= 1'b0;
+                  if (DisplayAdjustY > 10'd0 && (11'(videoout_request_clk2x.lineInNext) + 11'(DisplayAdjustY)) >= DisplayLineCount)
+                     blankLine <= 1'b1;
                   fillAddr  <= {videoout_request_clk2x.lineInNext[0], 8'h00};
                   fillAddr2 <= {videoout_request_clk2x.lineInNext[0], 8'h00};
                   if (videoout_settings.GPUSTAT_VerRes) begin
@@ -213,7 +242,7 @@ module gpu_videoout
    ) ilineram (
       .clock_a   (clk2x),
       .address_a (fillAddr),
-      .data_a    (vram_DOUT),
+      .data_a    (lineram_din),
       .clken_a   (1'b1),
       .wren_a    (vram_DOUT_READY & store),
       .q_a       (),
@@ -236,7 +265,7 @@ module gpu_videoout
    ) ilineram2 (
       .clock_a   (clk2x),
       .address_a (fillAddr2),
-      .data_a    (vram_DOUT),
+      .data_a    (lineram_din),
       .clken_a   (1'b1),
       .wren_a    (vram_DOUT_READY & store2),
       .q_a       (),
