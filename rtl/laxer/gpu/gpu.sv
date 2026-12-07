@@ -276,6 +276,7 @@ wire readFifo;
 wire [1:0] vertexID;
 wire isVertexLoadState;
 wire parserWaitingNewCommand;
+wire parserWaitingParams;
 
 wire storeCommand;
 reg [7:0] RegCommand;
@@ -585,7 +586,7 @@ wire [255:0] fl_mem_dataOut;
 reg	   dmaDataRequest; // Bit 25
 wire   gpuReadySendToCPU;
 
-assign gpu_m2p_dreq_i   = (GPU_REG_DMADirection == DMA_CPUtoGP0) && isFifoEmpty32 && !abort_work;
+assign gpu_m2p_dreq_i   = (GPU_REG_DMADirection == DMA_CPUtoGP0) && isFifoEmpty32 && !parserWaitingParams && !abort_work;
 assign gpu_m2p_accept_i = inst_fifo_space_w && !abort_request;
 
 assign gpu_p2m_dreq_i  = (GPU_REG_DMADirection == DMA_GP0toCPU) && vc_pixels_valid_w && !abort_work;
@@ -629,7 +630,7 @@ gpu_frontend gpu_frontend_instance (
 	//  Inputs
 	//-------------------------------------------------------
 	.i_statusBit31					(display_stat31_i),
-	.i_statusBit28					(isFifoEmpty32 && !abort_work),
+	.i_statusBit28					(isFifoEmpty32 && !parserWaitingParams && !abort_work),
 	.i_statusBit27					(gpuReadySendToCPU),
 	.i_statusBit26					(isFifoEmpty32 && parserWaitingNewCommand && emulated_wait_work && !gpu_status_wait_i && !abort_work),
 	.i_statusBit25					(dmaDataRequest),
@@ -796,7 +797,7 @@ always @(*) begin
 	case (GPU_REG_DMADirection)
 	DMA_DirOff   : dmaDataRequest = 1'b0;
 	DMA_FIFO     : dmaDataRequest = canWriteFIFO && !abort_work;
-	DMA_CPUtoGP0 : dmaDataRequest = isFifoEmpty32 && !abort_work;
+	DMA_CPUtoGP0 : dmaDataRequest = isFifoEmpty32 && !parserWaitingParams && !abort_work;
 	DMA_GP0toCPU : dmaDataRequest = gpuReadySendToCPU;	// Follow No$ specs, delegate signal logic to GPUSTAT.27 interpretation.
 	endcase
 end
@@ -843,6 +844,7 @@ gpu_parser gpu_parser_instance(
 	
 	.i_command						(command),
 	.o_waitingNewCommand			(parserWaitingNewCommand),
+	.o_waitingPolyLineParams		(parserWaitingParams),
 
 	.i_gpuBusy						(!emulated_wait_work || abort_work),
 	.o_issuePrimitive				(issuePrimitive),

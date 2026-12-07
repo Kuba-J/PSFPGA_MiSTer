@@ -17,6 +17,7 @@ module gpu_parser(
 	
 	input	[7:0]		i_command,
 	output				o_waitingNewCommand,
+	output				o_waitingPolyLineParams,	// polygon / line command started, parameter words not all received
 
 	//================================================
 	// Transaction management
@@ -530,6 +531,13 @@ assign o_setIRQ					= setIRQ;
 assign o_loadClutPage			= loadClutPage;
 assign o_loadTexPage			= loadTexPage;
 assign o_waitingNewCommand		= (currState == DEFAULT_STATE);
+// A polygon or line command was taken and its parameters are still being loaded.
+// On the console the GPU drops "ready to receive DMA block" until they have arrived (psx-spx, GPUSTAT.28),
+// so a GPU DMA linked list stops after an incomplete polygon/line command (Doraemon 2).
+assign o_waitingPolyLineParams	= (bIsPolyCommand | bIsLineCommand) &
+								  ((currState == LOAD_COMMAND)      | (currState == COLOR_LOAD) |
+								   (currState == VERTEX_LOAD)       | (currState == UV_LOAD)    |
+								   (currState == COLOR_LOAD_GARAGE) | (currState == VERTEX_LOAD_GARAGE));
 
 //-----------------------------------------------------------------
 // Checker Interface
