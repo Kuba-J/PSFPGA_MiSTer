@@ -98,6 +98,7 @@ module psf_video
    logic        [1:0] state                  = IDLE;
    logic        [7:0] remain;
    logic        [7:0] nextburst;
+   logic        [7:0] wrapburst;
    logic              second;
    logic       [27:0] base_addr;
 
@@ -241,6 +242,8 @@ module psf_video
    logic [10:0] size_r;
    logic [27:0] line_addr;
    logic [10:0] size_rest;
+   logic  [8:0] words_total;
+   logic  [8:0] words_first;
 
    always_comb begin
       // same rounding as gpu.vhd (64 bit words of 4 pixels)
@@ -253,6 +256,9 @@ module psf_video
 
       line_addr = VRAM_BASE + 28'({req_ypos, req_xpos[9:2], 3'b000});
       size_rest = size_r - 11'd512;
+      // words up to the right edge of VRAM (x=1023); the rest wraps to x=0 of the same line
+      words_total = size_r[10:2];
+      words_first = 9'd256 - {1'b0, req_xpos[9:2]};
    end
 
    always_ff @(posedge clk2x) begin
@@ -268,6 +274,7 @@ module psf_video
                   base_addr <= line_addr;
                   c_addr    <= line_addr;
                   second    <= 1'b0;
+                  wrapburst <= '0;
                   if (size_r > 11'd512) begin
                      c_burst   <= 8'h80;
                      remain    <= 8'h7F;
@@ -276,6 +283,20 @@ module psf_video
                      c_burst   <= size_r[9:2];
                      remain    <= size_r[9:2] - 8'd1;
                      nextburst <= '0;
+                  end
+                  // line crosses x=1023: first part ends at the end of the VRAM line,
+                  // the rest is read from x=0 of the same line
+                  if (words_total > words_first) begin
+                     wrapburst <= 8'(words_total - words_first);
+                     if (words_first > 9'd128) begin
+                        c_burst   <= 8'h80;
+                        remain    <= 8'h7F;
+                        nextburst <= 8'(words_first - 9'd128);
+                     end else begin
+                        c_burst   <= words_first[7:0];
+                        remain    <= words_first[7:0] - 8'd1;
+                        nextburst <= '0;
+                     end
                   end
                   if (size_r == 11'd0) begin
                      req_done <= 1'b1;
@@ -306,10 +327,25 @@ module psf_video
                      remain <= remain - 8'd1;
                   end else if (nextburst > 8'd0) begin
                      // second part of a long line (gpu.vhd sets address bit 10)
-                     c_addr    <= {base_addr[27:11], 1'b1, base_addr[9:0]};
+                     c_addr    <= {c_addr[27:11], 1'b1, c_addr[9:0]};
                      c_burst   <= nextburst;
                      remain    <= nextburst - 8'd1;
                      nextburst <= '0;
+                     c_rd      <= 1'b1;
+                     state     <= READCMD;
+                  end else if (wrapburst > 8'd0) begin
+                     // wrapped part: x=0 of the same line, max 128 words per burst
+                     c_addr    <= {base_addr[27:11], 11'd0};
+                     wrapburst <= '0;
+                     if (wrapburst > 8'd128) begin
+                        c_burst   <= 8'h80;
+                        remain    <= 8'h7F;
+                        nextburst <= wrapburst - 8'd128;
+                     end else begin
+                        c_burst   <= wrapburst;
+                        remain    <= wrapburst - 8'd1;
+                        nextburst <= '0;
+                     end
                      c_rd      <= 1'b1;
                      state     <= READCMD;
                   end else begin
