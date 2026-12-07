@@ -1,2 +1,49 @@
-# PSFPGA_MiSTer
-PlayStation FPGA core for MiSTer, based on the original PS-FPGA project
+# PSFPGA for MiSTer
+
+PlayStation FPGA core for [MiSTer](https://github.com/MiSTer-devel), based on the original
+[PS-FPGA project](https://github.com/PS-FPGA/ps-fpga).
+
+PS-FPGA was an independent attempt to recreate the Sony PlayStation in FPGA hardware. It was developed
+for the Xilinx Artix-7, but the project was never finished.
+
+This project continues that work: it completes the missing parts and adapts the design to the MiSTer
+platform, for historical, educational and preservation purposes. The aim is to keep the original
+architecture while improving hardware accuracy, game compatibility, performance and FPGA resource usage.
+
+## Project origins
+
+| Source | Parts used in this core |
+|---|---|
+| [PS-FPGA](https://github.com/PS-FPGA/ps-fpga) / ultraembedded | CPU, system architecture, caches, timers, interrupts, SIO and controller port |
+| PS-FPGA / Laxer3a (Romain Piquois) | GPU, GTE, SPU and MDEC |
+| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip and contributors | DMA controller, CD-ROM and video output, rewritten in Verilog |
+| This project | MiSTer integration: SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards, top level |
+
+## Features
+
+MiSTer options (OSD):
+- CD images in `.cue` / `.chd` format
+- System type: Auto, NTSC-U, NTSC-J, PAL
+- Two controller ports: DualShock, Digital or Analog
+- Two memory cards (`.mcd`), with optional autosave
+- Video: aspect ratio, integer scaling, Weave / Bob deinterlacing, 480i sync for HDMI
+- Audio: stereo mix, reverb on/off
+- CD lid open/close, CD fast seek
+- VRAM viewer
+
+## Hardware requirements
+
+- **Two SDRAM modules** (main + secondary SDRAM board). The core runs at full speed only with both installed.
+
+## Usage
+
+- The core uses the name `PSX`, so Main_MiSTer treats it like the official PlayStation core: games go in
+  `games/PSX`, memory cards are saved in `saves/PSX`.
+- A PlayStation BIOS is required and is not included. BIOS files are named and placed the same way as
+  for the official [PSX core](https://github.com/MiSTer-devel/PSX_MiSTer).
+- CD images: `.cue` / `.chd`.
+
+## License
+
+GNU General Public License v2 or later. See the headers of the source files; original license headers
+of the PS-FPGA and PSX_MiSTer files are kept.
