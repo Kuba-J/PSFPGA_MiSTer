@@ -153,7 +153,6 @@ module cd_top (
    logic  [3:0] CDDA_outcnt;                        // 0..8
 
    logic        seekOnDiskCmd             = 1'b0;
-   logic        stop_afterseek            = 1'b0;
    logic        setMode                   = 1'b0;
    logic  [7:0] newMode;
    logic        readSN                    = 1'b0;
@@ -215,6 +214,7 @@ module cd_top (
    logic        calcSeekTime              = 1'b0;
    logic        addSeekTime               = 1'b0;
    logic        limitDelayTime            = 1'b0;
+   logic [17:0] seekTimeJitter            = '0;     // free running, sampled at seek start
 
    logic [18:0] currentLBA;                         // 0..524287
    logic [18:0] physicalLBA;
@@ -814,7 +814,6 @@ module cd_top (
          getIDAck               <= 1'b0;
          softReset              <= 1'b0;
          seekOnDiskCmd          <= 1'b0;
-         stop_afterseek         <= 1'b0;
          setMode                <= 1'b0;
          readSN                 <= 1'b0;
          play                   <= 1'b0;
@@ -1034,8 +1033,8 @@ module cd_top (
                         errorResponseCmd_new    <= 1'b1;
                         errorResponseCmd_error  <= 8'h01; // STAT_ERROR
                         errorResponseCmd_reason <= 8'h80; // NOT_READY
-                        if (readAfterSeek)
-                           stop_afterseek <= 1'b1;
+                        // A rejected Pause does not cancel the pending read/play after the seek (matches DuckStation/real hardware).
+                        // Games like Ballerburg retry Pause until the first sector has been delivered.
                      end else begin
                         cmdAck      <= 1'b1;
                         cmdPending  <= 1'b0;
@@ -1662,6 +1661,8 @@ module cd_top (
       // registered, keeps the SPT table and the multiply off the command path
       pause_rotation_ticks <= 24'(getSectorsPerTrack(int'(currentLBA)) * int'(driveREADSPEED));
 
+      seekTimeJitter <= seekTimeJitter + 18'd1;
+
       if (SS_reset) begin
          startMotorReset <= 1'b1;
       end else if (SS_wren) begin
@@ -1971,14 +1972,11 @@ module cd_top (
                driveState <= DRIVE_SEEKPHYSICAL;
          end
 
-         if (stop_afterseek) begin
-            readAfterSeek <= 1'b0;
-            playAfterSeek <= 1'b0;
-         end
-
          if (calcSeekTime) begin
 
             addSeekTime <= 1'b1;
+            // random seek time part like DuckStation (~0.5ms .. 8ms): with fixed seek times some games loop forever (Parasite Eve 2)
+            driveDelay  <= driveDelay + 27'd16934 + 27'(seekTimeJitter);
 
             // todo: research more accurate values
             if (diffLBA < 19'd3)
