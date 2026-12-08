@@ -15,8 +15,8 @@ architecture while improving hardware accuracy, game compatibility, performance 
 | Source | Parts used in this core |
 |---|---|
 | [PS-FPGA](https://github.com/PS-FPGA/ps-fpga) / ultraembedded | CPU, system architecture, caches, timers, interrupts, SIO and controller port |
-| PS-FPGA / Laxer3a (Romain Piquois) | GPU, GTE, SPU and MDEC |
-| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip and contributors | DMA controller, CD-ROM and video output, rewritten in Verilog |
+| [Laxer3a](https://github.com/Laxer3a) / Laxer3a (Romain Piquois) | GPU, GTE, SPU and MDEC |
+| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip | DMA controller, CD-ROM and video output, rewritten in Verilog |
 | This project | MiSTer integration: SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards, top level |
 
 ## Features
@@ -33,7 +33,7 @@ MiSTer options (OSD):
 
 ## Hardware requirements
 
-- **Two SDRAM modules** (main + secondary SDRAM board). The core runs at full speed only with both installed.
+- **Two SDRAM modules**. The core runs at full speed only with both installed.
 
 ## Usage
 
