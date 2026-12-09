@@ -153,7 +153,6 @@ module cd_top (
    logic  [3:0] CDDA_outcnt;                        // 0..8
 
    logic        seekOnDiskCmd             = 1'b0;
-   logic        stop_afterseek            = 1'b0;
    logic        setMode                   = 1'b0;
    logic  [7:0] newMode;
    logic        readSN                    = 1'b0;
@@ -814,7 +813,6 @@ module cd_top (
          getIDAck               <= 1'b0;
          softReset              <= 1'b0;
          seekOnDiskCmd          <= 1'b0;
-         stop_afterseek         <= 1'b0;
          setMode                <= 1'b0;
          readSN                 <= 1'b0;
          play                   <= 1'b0;
@@ -1034,8 +1032,6 @@ module cd_top (
                         errorResponseCmd_new    <= 1'b1;
                         errorResponseCmd_error  <= 8'h01; // STAT_ERROR
                         errorResponseCmd_reason <= 8'h80; // NOT_READY
-                        if (readAfterSeek)
-                           stop_afterseek <= 1'b1;
                      end else begin
                         cmdAck      <= 1'b1;
                         cmdPending  <= 1'b0;
@@ -1656,6 +1652,7 @@ module cd_top (
    logic        skipreading;
    logic [18:0] physicalLBANew;
    logic  [4:0] phy_spt_v;
+   logic  [4:0] seekSpt_v;
 
    always @(posedge clk1x) begin
 
@@ -1971,17 +1968,17 @@ module cd_top (
                driveState <= DRIVE_SEEKPHYSICAL;
          end
 
-         if (stop_afterseek) begin
-            readAfterSeek <= 1'b0;
-            playAfterSeek <= 1'b0;
-         end
-
          if (calcSeekTime) begin
 
             addSeekTime <= 1'b1;
 
+            seekSpt_v = 5'(getSectorsPerTrack(int'(currentLBA)));
+            if (diffLBA <= 19'(seekSpt_v)) begin
+               if (readLBA > currentLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
+               else                      seekTimeMul <= (diffLBA >= 19'(seekSpt_v - 5'd1)) ? 8'd0 : 8'(19'(seekSpt_v) - diffLBA - 19'd1);
+            end
             // todo: research more accurate values
-            if (diffLBA < 19'd3)
+            else if (diffLBA < 19'd3)
                seekTimeMul <= 8'd3;
             else if (diffLBA < 19'd5)
                seekTimeMul <= 8'(diffLBA);
