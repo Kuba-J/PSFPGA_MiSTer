@@ -1,8 +1,9 @@
 // Behavioural SDRAM (x16, 4 banks) for simulation of sdram_spu.sv. Zero-delay, clocked on the
-// SDRAM clock (= inverted clk3x). CAS latency 2, burst length 1, auto precharge only.
+// SDRAM clock (= inverted clk3x). CAS latency 2, burst length 1.
 // Checks tRCD (>= 2 clocks), tRC (>= 6 clocks, ACT->ACT same bank), tRFC and commands to an
 // active bank, and prints a message on any violation.
 module sdram_model
+#(parameter ROWBITS = 7)
 (
 	input             clk,          // SDRAM clock
 	input       [2:0] cmd,          // {nRAS, nCAS, nWE}
@@ -14,8 +15,8 @@ module sdram_model
 );
 localparam [2:0] NOP = 3'b111, ACT = 3'b011, RD = 3'b101, WR = 3'b100, PRE = 3'b010, REF = 3'b001, LMR = 3'b000;
 
-reg [15:0] mem [0:262143];
-reg  [6:0] row  [0:3];
+reg [15:0] mem [0:(1<<(ROWBITS+11))-1];
+reg  [ROWBITS-1:0] row  [0:3];
 reg        open [0:3];
 integer    t_act[0:3];
 integer    t_ref = -100;
@@ -41,21 +42,24 @@ always @(posedge clk) begin
 		ACT: begin
 			if (now - t_act[ba] < 6) begin errors = errors + 1; if (errors < 20) $display("SDRAM: tRC violation bank %0d (%0d)", ba, now - t_act[ba]); end
 			if (now - t_ref < 7) begin errors = errors + 1; if (errors < 20) $display("SDRAM: tRFC violation"); end
-			row[ba]   <= a[6:0];
+			row[ba]   <= a[ROWBITS-1:0];
 			open[ba]  <= 1'b1;
 			t_act[ba] = now;
 		end
 		RD, WR: begin
 			if (now - t_act[ba] < 2) begin errors = errors + 1; if (errors < 20) $display("SDRAM: tRCD violation"); end
 			if (!open[ba]) begin errors = errors + 1; if (errors < 20) $display("SDRAM: access to closed bank %0d", ba); end
-			if (!a[10]) begin errors = errors + 1; if (errors < 20) $display("SDRAM: no auto precharge"); end
 			if (cmd == RD) begin
 				rd_data[0] <= mem[{row[ba], ba, a[8:0]}];
 				rd_pipe[0] <= 1'b1;
 			end else begin
-				mem[{row[ba], ba, a[8:0]}] <= dq_in;
+				if (!a[11]) mem[{row[ba], ba, a[8:0]}][7:0]  <= dq_in[7:0];
+				if (!a[12]) mem[{row[ba], ba, a[8:0]}][15:8] <= dq_in[15:8];
 			end
-			open[ba] <= 1'b0;
+			if (a[10]) open[ba] <= 1'b0;
+		end
+		PRE: begin
+			if (a[10]) for (i = 0; i < 4; i = i + 1) open[i] <= 1'b0; else open[ba] <= 1'b0;
 		end
 		REF: begin
 			for (i = 0; i < 4; i = i + 1) if (open[i]) begin errors = errors + 1; if (errors < 20) $display("SDRAM: refresh with open bank"); end

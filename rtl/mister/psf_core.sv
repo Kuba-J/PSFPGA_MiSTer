@@ -152,6 +152,25 @@ end
 reg reset2x;
 always @(posedge clk2x) reset2x <= reset;
 
+wire main_clear_enabled;
+reg main_clear_req = 0;
+wire main_clear_ack;
+reg [1:0] main_clear_ack_sync = 0;
+reg main_clear_pending = 1;
+always @(posedge clk1x) begin
+	main_clear_ack_sync <= {main_clear_ack_sync[0], main_clear_ack};
+	if (reset) main_clear_pending <= 1'b1;
+	else if (!main_clear_enabled) main_clear_pending <= 1'b0;
+	else if (main_clear_pending && (main_clear_req == main_clear_ack_sync[1])) begin
+		main_clear_req <= ~main_clear_req;
+		main_clear_pending <= 1'b0;
+	end
+end
+wire system_reset = reset || (main_clear_enabled &&
+    (main_clear_pending || (main_clear_req != main_clear_ack_sync[1])));
+reg system_reset2x = 1;
+always @(posedge clk2x) system_reset2x <= system_reset;
+
 // ----------------------------------------------------------------------------- DDR arbiter
 localparam NCL = 6;   // 0 video, 1 SPU, 2 VRAM (GPU), 3 main (CPU/DMA), 4 loader, 5 memory card
 wire [NCL-1:0]    c_req, c_gnt, c_rd, c_we, c_ready;
@@ -222,6 +241,7 @@ always @(posedge clk1x) if (reset) ram2_en <= SDRAM2_EN;   // decided at reset, 
 `else
 wire        ram2_en = 1'b0;
 `endif
+assign main_clear_enabled = ram2_en;
 wire [31:0]   dbg_pc;
 wire          dbg_inhibit;
 wire [31:0]   dbg_io_addr, dbg_io_data;
@@ -257,9 +277,9 @@ u_psf
 	 .clk_i(clk1x)
 	,.clk_gpu_i(clk2x)
 	,.gpu_timing_pal_i(region == 2'b10)
-	,.rst_gpu_i(reset2x)
+	,.rst_gpu_i(system_reset2x)
 	,.gpu_bus_slot_i(clk2xIndex)
-	,.rst_i(reset)
+	,.rst_i(system_reset)
 	,.ram_en_i(ram2_en)
 	,.ram_awvalid_o(ram_awvalid), .ram_awaddr_o(ram_awaddr), .ram_awid_o(ram_awid), .ram_awlen_o(ram_awlen)
 	,.ram_wvalid_o(ram_wvalid), .ram_wdata_o(ram_wdata), .ram_wstrb_o(ram_wstrb), .ram_wlast_o(ram_wlast), .ram_bready_o(ram_bready)
@@ -405,13 +425,13 @@ wire  [1:0] r2_ba;
 wire        r2_clk, r2_ncs, r2_nwe, r2_nras, r2_ncas;
 axi32_sdram u_axi_ram
 (
-	.clk_axi(clk1x), .rst_axi(reset),
+	.clk_axi(clk1x), .rst_axi(system_reset),
 	.axi_awvalid_i(ram_awvalid), .axi_awaddr_i(ram_awaddr), .axi_awid_i(ram_awid), .axi_awlen_i(ram_awlen),
 	.axi_wvalid_i(ram_wvalid), .axi_wdata_i(ram_wdata), .axi_wstrb_i(ram_wstrb), .axi_wlast_i(ram_wlast), .axi_bready_i(ram_bready),
 	.axi_arvalid_i(ram_arvalid), .axi_araddr_i(ram_araddr), .axi_arid_i(ram_arid), .axi_arlen_i(ram_arlen), .axi_rready_i(ram_rready),
 	.axi_awready_o(ram_awready), .axi_wready_o(ram_wready), .axi_bvalid_o(ram_bvalid), .axi_bid_o(ram_bid),
 	.axi_arready_o(ram_arready), .axi_rvalid_o(ram_rvalid), .axi_rdata_o(ram_rdata), .axi_rid_o(ram_rid), .axi_rlast_o(ram_rlast),
-	.clk3x(clk3x), .sd_en(SDRAM2_EN),
+	.clk3x(clk3x), .sd_en(SDRAM2_EN), .clear_req(main_clear_req), .clear_ack(main_clear_ack),
 	.SDRAM_DQ(SDRAM2_DQ), .SDRAM_A(r2_a), .SDRAM_BA(r2_ba),
 	.SDRAM_nCS(r2_ncs), .SDRAM_nWE(r2_nwe), .SDRAM_nRAS(r2_nras), .SDRAM_nCAS(r2_ncas),
 	.SDRAM_CLK(r2_clk)
@@ -425,13 +445,14 @@ assign SDRAM2_nWE  = SDRAM2_EN ? r2_nwe  : 1'bZ;
 assign SDRAM2_nRAS = SDRAM2_EN ? r2_nras : 1'bZ;
 assign SDRAM2_nCAS = SDRAM2_EN ? r2_ncas : 1'bZ;
 `else
+assign main_clear_ack = main_clear_req;
 assign ram_awready = 1'b0; assign ram_wready = 1'b0; assign ram_bvalid = 1'b0; assign ram_bid = 4'd0;
 assign ram_arready = 1'b0; assign ram_rvalid = 1'b0; assign ram_rdata = 32'd0; assign ram_rid = 4'd0; assign ram_rlast = 1'b0;
 `endif
 
 axi256_ddr u_axi_main
 (
-	.clk_axi(clk1x), .rst_axi(reset),
+	.clk_axi(clk1x), .rst_axi(system_reset),
 	.axi_awvalid_i(axi_awvalid), .axi_awaddr_i(axi_awaddr), .axi_awid_i(axi_awid), .axi_awlen_i(axi_awlen), .axi_awburst_i(axi_awburst),
 	.axi_wvalid_i(axi_wvalid), .axi_wdata_i(axi_wdata), .axi_wstrb_i(axi_wstrb), .axi_wlast_i(axi_wlast), .axi_bready_i(axi_bready),
 	.axi_arvalid_i(axi_arvalid), .axi_araddr_i(axi_araddr_bios), .axi_arid_i(axi_arid), .axi_arlen_i(axi_arlen), .axi_arburst_i(axi_arburst),
@@ -439,14 +460,14 @@ axi256_ddr u_axi_main
 	.axi_awready_o(axi_awready), .axi_wready_o(axi_wready), .axi_bvalid_o(axi_bvalid), .axi_bresp_o(axi_bresp), .axi_bid_o(axi_bid),
 	.axi_arready_o(axi_arready), .axi_rvalid_o(axi_rvalid), .axi_rdata_o(axi_rdata), .axi_rresp_o(axi_rresp), .axi_rid_o(axi_rid),
 	.axi_rlast_o(axi_rlast),
-	.clk_ddr(clk2x), .rst_ddr(reset2x),
+	.clk_ddr(clk2x), .rst_ddr(system_reset2x),
 	.c_req(c_req[3]), .c_gnt(c_gnt[3]), .c_addr(c_addr[3*28 +: 28]), .c_burst(c_burst[3*8 +: 8]), .c_rd(c_rd[3]), .c_we(c_we[3]),
 	.c_din(c_din[3*64 +: 64]), .c_be(c_be[3*8 +: 8]), .c_dout(c_dout), .c_dout_ready(c_ready[3]), .c_busy(c_busy)
 );
 
 axi256_vram_fast u_axi_vram
 (
-	.clk_axi(clk2x), .rst_axi(reset2x),
+	.clk_axi(clk2x), .rst_axi(system_reset2x),
 	.axi_awvalid_i(vaxi_awvalid), .axi_awaddr_i(vaxi_awaddr), .axi_awid_i(vaxi_awid), .axi_awlen_i(vaxi_awlen), .axi_awburst_i(vaxi_awburst),
 	.axi_wvalid_i(vaxi_wvalid), .axi_wdata_i(vaxi_wdata), .axi_wstrb_i(vaxi_wstrb), .axi_wlast_i(vaxi_wlast), .axi_bready_i(vaxi_bready),
 	.axi_arvalid_i(vaxi_arvalid), .axi_araddr_i(vaxi_araddr), .axi_arid_i(vaxi_arid), .axi_arlen_i(vaxi_arlen), .axi_arburst_i(vaxi_arburst),
@@ -514,7 +535,7 @@ wire [15:0] cd_left, cd_right;
 // Laxer3a SPU (default), sound RAM in the SDRAM module -> not a DDR3 client
 psf_spu_laxer u_spu
 (
-	.clk1x(clk1x), .clk3x(clk3x), .reset(reset),
+	.clk1x(clk1x), .clk3x(clk3x), .reset(system_reset),
 	.reverb_off_i(reverbOff),
 	.cfg_addr_i(spu_cfg_addr), .cfg_data_wr_i(spu_cfg_data_wr), .cfg_stb_i(spu_cfg_stb), .cfg_cyc_i(spu_cfg_cyc),
 	.cfg_sel_i(spu_cfg_sel), .cfg_we_i(spu_cfg_we), .cfg_data_rd_o(spu_cfg_data_rd), .cfg_stall_o(spu_cfg_stall),
@@ -539,7 +560,7 @@ assign c_be[1*8 +: 8] = 8'hFF;
 // MDEC: Laxer3a
 psf_mdec_laxer u_mdec
 (
-	.clk1x(clk1x), .reset(reset),
+	.clk1x(clk1x), .reset(system_reset),
 	.cfg_addr_i(mdec_cfg_addr), .cfg_data_wr_i(mdec_cfg_data_wr), .cfg_stb_i(mdec_cfg_stb), .cfg_we_i(mdec_cfg_we),
 	.cfg_data_rd_o(mdec_cfg_data_rd), .cfg_ack_o(mdec_cfg_ack), .cfg_stall_o(mdec_cfg_stall),
 	.m2p_dreq_o(mdec_m2p_dreq), .m2p_valid_i(mdec_m2p_valid), .m2p_data_i(mdec_m2p_data), .m2p_accept_o(mdec_m2p_accept),
@@ -550,7 +571,7 @@ psf_mdec_laxer u_mdec
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 psf_spu_dummy u_spu
 (
-	.clk1x(clk1x), .reset(reset),
+	.clk1x(clk1x), .reset(system_reset),
 	.cfg_addr_i(spu_cfg_addr), .cfg_data_wr_i(spu_cfg_data_wr), .cfg_stb_i(spu_cfg_stb), .cfg_cyc_i(spu_cfg_cyc),
 	.cfg_sel_i(spu_cfg_sel), .cfg_we_i(spu_cfg_we), .cfg_data_rd_o(spu_cfg_data_rd), .cfg_stall_o(spu_cfg_stall),
 	.cfg_ack_o(spu_cfg_ack), .cfg_err_o(spu_cfg_err), .irq_o(spu_irq),
@@ -569,7 +590,7 @@ assign c_be[1*8 +: 8] = 8'hFF;
 
 psf_mdec_dummy u_mdec
 (
-	.clk1x(clk1x), .reset(reset),
+	.clk1x(clk1x), .reset(system_reset),
 	.cfg_addr_i(mdec_cfg_addr), .cfg_data_wr_i(mdec_cfg_data_wr), .cfg_stb_i(mdec_cfg_stb), .cfg_we_i(mdec_cfg_we),
 	.cfg_data_rd_o(mdec_cfg_data_rd), .cfg_ack_o(mdec_cfg_ack), .cfg_stall_o(mdec_cfg_stall),
 	.m2p_dreq_o(mdec_m2p_dreq), .m2p_valid_i(mdec_m2p_valid), .m2p_data_i(mdec_m2p_data), .m2p_accept_o(mdec_m2p_accept),
@@ -580,7 +601,7 @@ psf_mdec_dummy u_mdec
 // ----------------------------------------------------------------------------- CD-ROM
 psf_cdrom u_cdrom
 (
-	.clk1x(clk1x), .reset(reset),
+	.clk1x(clk1x), .reset(system_reset),
 	.cfg_addr_i(cd_cfg_addr), .cfg_data_wr_i(cd_cfg_data_wr), .cfg_stb_i(cd_cfg_stb), .cfg_cyc_i(cd_cfg_cyc),
 	.cfg_sel_i(cd_cfg_sel), .cfg_we_i(cd_cfg_we), .cfg_data_rd_o(cd_cfg_data_rd), .cfg_stall_o(cd_cfg_stall),
 	.cfg_ack_o(cd_cfg_ack), .cfg_err_o(cd_cfg_err), .irq_o(cd_irq),
@@ -596,7 +617,7 @@ psf_cdrom u_cdrom
 // ----------------------------------------------------------------------------- display
 psf_video u_video
 (
-	.clk1x(clk1x), .clk2x(clk2x), .clkvid(clkvid), .reset(reset),
+	.clk1x(clk1x), .clk2x(clk2x), .clkvid(clkvid), .reset(system_reset),
 	.pal60(pal60), .hCrop(hCrop), .fixedVBlank(fixedVBlank), .syncInterlace(syncInterlace),
 	.gp1_write(gp1_write), .gp1_data(gp1_data),
 	.timing_hblank(tm_hblank), .timing_vblank(tm_vblank), .timing_field(tm_field), .timing_stat31(tm_stat31), .timing_stat13(tm_stat13), .timing_dotclock(tm_dotclk), .timing_isPal(tm_pal),
@@ -612,7 +633,7 @@ psf_video u_video
 // ----------------------------------------------------------------------------- pads
 // port 1: pad and memory card share SEL/CLK/CMD, DAT and ACK are open drain (wired AND)
 wire pad1_dat, pad1_ack, mc1_dat, mc1_ack;
-psx_pad_emu u_pad1 (.clk(clk1x), .reset(reset), .enable(pad1_on), .dualshock(pad1_ds), .analog_pad(pad1_an), .joy(joy1), .stick_l(joy1_l), .stick_r(joy1_r),
+psx_pad_emu u_pad1 (.clk(clk1x), .reset(system_reset), .enable(pad1_on), .dualshock(pad1_ds), .analog_pad(pad1_an), .joy(joy1), .stick_l(joy1_l), .stick_r(joy1_r),
 	.sel_n(joy1_sel), .pclk(joy1_clk), .cmd(joy1_cmd), .dat(pad1_dat), .ack_n(pad1_ack), .rumble(joy1_rumble));
 assign joy1_dat = pad1_dat & mc1_dat;
 assign joy1_ack = pad1_ack & mc1_ack;
@@ -644,7 +665,7 @@ psx_memcard #(.BASE(28'h3480000)) u_mc
 	.sd_rd(mc_sd_rd), .sd_wr(mc_sd_wr), .sd_lba(mc_sd_lba), .sd_ack(mc_sd_ack),
 	.sd_buff_wr(mc_sd_buff_wr), .sd_buff_addr(mc_sd_buff_addr), .sd_buff_dout(mc_sd_buff_dout), .sd_buff_din(mc_sd_buff_din)
 );
-psx_pad_emu u_pad2 (.clk(clk1x), .reset(reset), .enable(pad2_on), .dualshock(pad2_ds), .analog_pad(pad2_an), .joy(joy2), .stick_l(joy2_l), .stick_r(joy2_r),
+psx_pad_emu u_pad2 (.clk(clk1x), .reset(system_reset), .enable(pad2_on), .dualshock(pad2_ds), .analog_pad(pad2_an), .joy(joy2), .stick_l(joy2_l), .stick_r(joy2_r),
 	.sel_n(joy2_sel), .pclk(joy2_clk), .cmd(joy2_cmd), .dat(pad2_dat), .ack_n(pad2_ack), .rumble(joy2_rumble));
 assign joy2_dat = pad2_dat & mc2_dat;
 assign joy2_ack = pad2_ack & mc2_ack;

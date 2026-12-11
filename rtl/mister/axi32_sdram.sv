@@ -61,6 +61,8 @@ module axi32_sdram
 
 	// SDRAM (clk3x)
 	input             clk3x,
+	input             clear_req,
+	output reg        clear_ack = 0,
 	input             sd_en,          // module present; 0: DQ and clock never driven
 	inout      [15:0] SDRAM_DQ,
 	output reg [12:0] SDRAM_A,
@@ -71,6 +73,15 @@ module axi32_sdram
 	output            SDRAM_nCAS,
 	output            SDRAM_CLK
 );
+
+reg [2:0] clear_req_sync = 0;
+always @(posedge clk3x) clear_req_sync <= {clear_req_sync[1:0], clear_req};
+reg clear_active = 0;
+localparam C_IDLE = 3'd0, C_RCD = 3'd1, C_WRITE = 3'd2,
+           C_TAIL = 3'd3, C_FINISH = 3'd4;
+reg [2:0] clear_phase = C_IDLE;
+reg [19:0] clear_addr = 0;
+reg [1:0] clear_wr_wait = 0;
 
 // ================================================================== AXI side (clk_axi)
 // Two request slots, used in turn and executed by the SDRAM side in the same order (so a read always
@@ -109,10 +120,10 @@ reg [31:0] rdata_q;
 reg  [1:0] ack_q = 2'b00;
 always @(posedge clk_axi) ack_q <= ack_t;
 wire slot_free = (req_t[wp] == ack_q[wp]);
-wire take      = (state == S_IDLE) & slot_free & (~axi_bvalid_o | axi_bready_i);
+wire take      = !rst_axi & (state == S_IDLE) & slot_free & (~axi_bvalid_o | axi_bready_i);
 
 assign axi_awready_o = take;
-assign axi_wready_o  = (state == S_WDATA) | (take & axi_awvalid_i);          // in S_IDLE only together with its AW (ram_split)
+assign axi_wready_o  = !rst_axi & ((state == S_WDATA) | (take & axi_awvalid_i));          // in S_IDLE only together with its AW (ram_split)
 assign axi_arready_o = take & ~axi_awvalid_i;
 assign axi_rvalid_o  = rvalid_q;
 assign axi_rdata_o   = rdata_q;
@@ -335,6 +346,53 @@ always @(posedge clk3x) begin
 			15'd10600: init_done <= 1'b1;
 			default: ;
 		endcase
+	end else if (clear_active) begin
+		case (clear_phase)
+			C_IDLE: if (busy == 0) begin
+				if (ref_owed != 0) begin
+					command <= CMD_REFRESH;
+					busy <= 4'd7;
+					if (ref_timer != 10'd780) ref_owed <= ref_owed - 1'd1;
+					else ref_owed <= ref_owed;
+				end else begin
+					command <= CMD_ACTIVE;
+					SDRAM_BA <= clear_addr[10:9];
+					SDRAM_A <= {4'd0, clear_addr[19:11]};
+					clear_phase <= C_RCD;
+				end
+			end
+			C_RCD: clear_phase <= C_WRITE;
+			C_WRITE: begin
+				command <= CMD_WRITE;
+				SDRAM_BA <= clear_addr[10:9];
+				SDRAM_A <= {4'b0000, clear_addr[8:0]};
+				dq_out <= 16'd0;
+				dq_oe <= 1'b1;
+				if (&clear_addr[8:0]) begin
+					clear_wr_wait <= 0;
+					clear_phase <= C_TAIL;
+				end else clear_addr <= clear_addr + 1'd1;
+			end
+			C_TAIL: begin
+				clear_wr_wait <= clear_wr_wait + 1'd1;
+				if (clear_wr_wait == 2'd1) begin
+					command <= CMD_PRECHARGE;
+					SDRAM_A <= 13'd0;
+					SDRAM_BA <= clear_addr[10:9];
+					busy <= 4'd2;
+					if (&clear_addr) clear_phase <= C_FINISH;
+					else begin
+						clear_addr <= clear_addr + 1'd1;
+						clear_phase <= C_IDLE;
+					end
+				end
+			end
+			C_FINISH: if (busy == 0) begin
+				clear_ack <= clear_req_sync[2];
+				clear_active <= 1'b0;
+			end
+			default: clear_phase <= C_IDLE;
+		endcase
 	end else begin
 		case (phase)
 			P_IDLE: if (busy == 0 && !tdone) begin
@@ -342,6 +400,13 @@ always @(posedge clk3x) begin
 					command  <= CMD_REFRESH;
 					busy     <= 4'd7;
 					ref_owed <= ref_owed - 1'd1;
+				end else if (sd_en && (clear_req_sync[2] != clear_ack) &&
+				             (t_s2 == seen) && (ack_r == seen) &&
+				             !(sample && (req_t != seen))) begin
+					clear_addr <= 20'd0;
+					clear_wr_wait <= 2'd0;
+					clear_phase <= C_IDLE;
+					clear_active <= 1'b1;
 				end else if ((t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]))) begin
 					seen[rp] <= ~seen[rp];
 					cur      <= rp;
