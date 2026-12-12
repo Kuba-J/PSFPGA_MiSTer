@@ -229,7 +229,7 @@ module psf_video
 
    assign timing_hblank   = videoout_reports.hblank_tmr;
    assign timing_vblank   = videoout_reports.inVsync;
-   assign timing_field    = ~videoout_reports.activeLineLSB;
+   assign timing_field    = ~videoout_reports.GPUSTAT_DrawingOddline;
    assign timing_dotclock = videoout_reports.dotclock;
    assign timing_stat31   = videoout_reports.GPUSTAT_DrawingOddline;
    assign timing_stat13   = ~videoout_reports.GPUSTAT_InterlaceField;
