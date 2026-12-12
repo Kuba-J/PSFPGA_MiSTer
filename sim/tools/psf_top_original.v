@@ -255,7 +255,6 @@ wire           wb_sio_ack_w;
 wire           wb_joy_we_w;
 wire  [  3:0]  remap_axi_bid_w;
 wire           wb_spu_stb_w;
-wire           event_debug_w;
 wire           wb_cdrom_cyc_w;
 wire  [  3:0]  remap_axi_rid_w;
 wire           dma_mem_rvalid_w;
@@ -541,7 +540,6 @@ wire  [ 31:0]  mem_arb_wdata_w;
 wire           cpu_d_mem_rlast_w;
 wire           dma_mem_bready_w;
 wire  [  3:0]  dma_mem_awid_w;
-wire           event_magic_w;
 wire           irq_joy_w;
 wire           wb_irqctrl_err_w;
 wire  [  7:0]  dma_mem_arlen_w;
@@ -1240,8 +1238,6 @@ u_joy
     ,.cfg_ack_o(wb_joy_ack_w)
     ,.cfg_err_o(wb_joy_err_w)
     ,.irq_o(irq_joy_w)
-    ,.event_magic_o(event_magic_w)
-    ,.event_debug_o(event_debug_w)
     ,.joy1_sel_o(joy1_sel_o)
     ,.joy1_clk_o(joy1_clk_o)
     ,.joy1_cmd_o(joy1_cmd_o)
@@ -1740,33 +1736,7 @@ assign timer_pal_w     = display_pal_o;
 
 assign debug_config_w  = enable_w;
 
-reg dump_pending_q;
-
-always @ (posedge clk_i or posedge rst_i)
-if (rst_i)
-    dump_pending_q <= 1'b0;
-else if (enable_w[2] || event_debug_w)
-    dump_pending_q <= 1'b1;
-
-reg vblank_q;
-
-always @ (posedge clk_i or posedge rst_i)
-if (rst_i)
-    vblank_q <= 1'b0;
-else
-    vblank_q <= display_vblank_i;
-
-wire vblank_rise_w = display_vblank_i & ~vblank_q;
-
-reg nmi_q;
-
-always @ (posedge clk_i or posedge rst_i)
-if (rst_i)
-    nmi_q <= 1'b0;
-else if ((dump_pending_q && vblank_rise_w) || enable_w[3])
-    nmi_q <= 1'b1;
-
-assign cpu_nmi_w  = nmi_q;
+assign cpu_nmi_w  = 1'b0;
 
 // TODO: Not connected yet...
 assign sio_rxd_w  = 1'b1;

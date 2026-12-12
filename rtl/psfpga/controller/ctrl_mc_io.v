@@ -51,8 +51,6 @@ module ctrl_mc_io
     ,output          cfg_ack_o
     ,output          cfg_err_o
     ,output          irq_o
-    ,output          event_magic_o
-    ,output          event_debug_o
     ,output          joy1_sel_o
     ,output          joy1_clk_o
     ,output          joy1_cmd_o
@@ -520,89 +518,5 @@ else
 assign cfg_ack_o     = ack_q;
 assign cfg_stall_o   = ack_q;
 assign cfg_err_o     = 1'b0;
-
-//-----------------------------------------------------------------
-// Magic combination detection
-// (pressing down a load of keys to trigger some event)
-// Magic: L1+L2+R1+R2+START
-//-----------------------------------------------------------------
-reg [2:0] magic_idx_q;
-
-always @ (posedge clk_i )
-if (rst_i)
-    magic_idx_q <= 3'd0;
-else if (!ctrl_sel_w)
-    magic_idx_q <= 3'd0;
-else if (rx_push_w)
-begin
-    case (magic_idx_q)
-    3'd0: magic_idx_q <= 3'd1; // SOF
-    3'd1: magic_idx_q <= 3'd2; // ID 
-    3'd2:
-    begin
-        if (rx_data_in_w == 8'h5a)
-            magic_idx_q <= 3'd3;
-        else
-            magic_idx_q <= 3'd7;
-    end
-    3'd3:
-    begin
-        if (rx_data_in_w == 8'hF7) // START
-            magic_idx_q <= 3'd4;
-        else if (rx_data_in_w == 8'hFE) // SELECT
-            magic_idx_q <= 3'd4;
-        else
-            magic_idx_q <= 3'd7;
-    end
-    3'd4:
-    begin
-        if (rx_data_in_w == 8'hF0) // R1,R2,L1,L2
-            magic_idx_q <= 3'd5;
-        else
-            magic_idx_q <= 3'd7;
-    end
-    3'd5: magic_idx_q <= 3'd7;
-    default:
-        ;
-    endcase
-end
-
-reg magic_sel_q;
-
-always @ (posedge clk_i )
-if (rst_i)
-    magic_sel_q <= 1'b0;
-else if (!ctrl_sel_w)
-    magic_sel_q <= 1'b0;
-else if (rx_push_w)
-begin
-    case (magic_idx_q)
-    3'd3: magic_sel_q <= (rx_data_in_w == 8'hFE); // SELECT
-    default:
-        ;
-    endcase
-end
-
-reg magic_event_q;
-
-always @ (posedge clk_i )
-if (rst_i)
-    magic_event_q <= 1'b0;
-else
-    magic_event_q <= (magic_idx_q == 3'd5) & ~magic_sel_q;
-
-assign event_magic_o = magic_event_q;
-
-
-reg magic_debug_q;
-
-always @ (posedge clk_i )
-if (rst_i)
-    magic_debug_q <= 1'b0;
-else
-    magic_debug_q <= (magic_idx_q == 3'd5) & magic_sel_q;
-
-assign event_debug_o = magic_debug_q;
-
 
 endmodule
