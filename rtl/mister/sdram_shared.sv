@@ -93,15 +93,14 @@ reg  [1:0] state = S_IDLE;
 reg  [1:0] req_t = 2'b00;      // per slot request toggle
 wire [1:0] ack_t;              // clk3x: per slot done toggle
 reg        wp = 1'b0;          // slot for the next request
-// Slot descriptors as registers (ramstyle logic). The write data buffer (wmem) and the read
-// buffer (rmem) are MLAB memories with unregistered read: written in one clock domain, read in
-// the other. The slot protocol never reads an entry in the clock it is written (a slot is handed
-// over by req_t / ack_t, a read word only after rcount covers it), so the read-during-write result
-// is don't care (no_rw_check) and the memories behave as the former register arrays.
+// All buffers as registers (ramstyle logic): they are written in one clock domain and read
+// combinationally in the other; an inferred RAM block could add a read register / mixed-clock
+// read-during-write behaviour that the simulation does not have.
 (* ramstyle = "logic" *) reg [20:0] s_addr [0:1];
 (* ramstyle = "logic" *) reg  [3:0] s_n    [0:1];       // beats - 1
 (* ramstyle = "logic" *) reg        s_wr   [0:1];
-(* ramstyle = "MLAB, no_rw_check" *) reg [35:0] wmem [0:31];   // {slot, beat}: {wstrb, wdata}
+(* ramstyle = "logic" *) reg [31:0] wbuf   [0:31];      // {slot, beat}
+(* ramstyle = "logic" *) reg  [3:0] wstb   [0:31];
 reg  [3:0] widx;
 // Write metadata travels with the existing slot payload/toggle. Zero means
 // no byte enabled; 1..32 is the number of halfwords through the last enabled one.
@@ -139,11 +138,6 @@ wire  [3:0] byp_w;
 wire [31:0] byp_d;
 wire can_byp  = rd_mine && byp_v && (byp_w == ridx[3:0]) && !ridx[4];
 
-// write data buffer: one write port (first beat with the AW handshake, the others in S_WDATA)
-wire       wm_we = !rst_axi && axi_wvalid_i && ((take && axi_awvalid_i) || (state == S_WDATA));
-wire [4:0] wm_wa = {wp, (state == S_WDATA) ? widx : 4'd0};
-always @(posedge clk_axi) if (wm_we) wmem[wm_wa] <= {axi_wstrb_i, axi_wdata_i};
-
 always @(posedge clk_axi) begin
 	if (rst_axi) begin
 		state        <= S_IDLE;
@@ -162,6 +156,10 @@ always @(posedge clk_axi) begin
 					s_hwcount[wp] <= axi_wvalid_i ?
 					    ((|axi_wstrb_i[3:2]) ? 6'd2 : (|axi_wstrb_i[1:0]) ? 6'd1 : 6'd0) : 6'd0;
 					axi_bid_o  <= axi_awid_i;
+					if (axi_wvalid_i) begin
+						wbuf[{wp, 4'd0}] <= axi_wdata_i;
+						wstb[{wp, 4'd0}] <= axi_wstrb_i;
+					end
 					if (axi_wvalid_i && axi_wlast_i) begin        // single beat write in one clock
 						req_t[wp]    <= ~req_t[wp];
 						wp           <= ~wp;
@@ -184,6 +182,8 @@ always @(posedge clk_axi) begin
 				end
 			end
 			S_WDATA: if (axi_wvalid_i) begin
+				wbuf[{wp, widx}] <= axi_wdata_i;
+				wstb[{wp, widx}] <= axi_wstrb_i;
 				// Accepted beats are in order; an all-zero strobe leaves the last
 				// enabled halfword unchanged. Include the final beat before publishing.
 				if (|axi_wstrb_i[3:2]) s_hwcount[wp] <= {1'b0, widx, 1'b0} + 6'd2;
@@ -328,17 +328,15 @@ reg  [4:0] rcount_r = 0;
 reg  [1:0] rtag_r = 0;
 assign     rcount = rcount_r;
 assign     rtag   = rtag_r;
-(* ramstyle = "MLAB, no_rw_check" *) reg [31:0] rmem [0:15];
+(* ramstyle = "logic" *) reg [31:0] rbuf [0:15];
 // Retiming of the buffered (not bypassed) read path, as axi32_sdram.sv.
 reg [31:0] rword_hold;
-always @(negedge clk3x) rword_hold <= rmem[ridx[3:0]];
+always @(negedge clk3x) rword_hold <= rbuf[ridx[3:0]];
 assign rword = rword_hold;
 reg        op_wr;
 reg  [5:0] cap;                 // halfwords captured
 reg  [3:0] rd_pipe = 0;
 reg [15:0] lo_half;
-// read buffer write: the word is complete (as the former rbuf write in the capture block)
-always @(posedge clk3x) if (rd_pipe[3] && cap[0]) rmem[cap[4:1]] <= {dq_reg, lo_half};
 assign     byp_v = rd_pipe[3] & cap[0] & ~op_wr;
 assign     byp_w = cap[4:1];
 assign     byp_d = {dq_reg, lo_half};
@@ -369,9 +367,8 @@ wire [19:0] nadr = {s_addr[rp][20:2], 1'b0};
 wire [5:0] write_hwcount = s_hwcount[rp];
 
 wire [3:0] beat_c = col[4:1];
-wire [35:0] wm_q  = wmem[{cur, beat_c}];
-wire [1:0] hstb   = col[0] ? wm_q[35:34] : wm_q[33:32];
-wire [15:0] hnew  = col[0] ? wm_q[31:16] : wm_q[15:0];
+wire [1:0] hstb   = col[0] ? wstb[{cur, beat_c}][3:2] : wstb[{cur, beat_c}][1:0];
+wire [15:0] hnew  = col[0] ? wbuf[{cur, beat_c}][31:16] : wbuf[{cur, beat_c}][15:0];
 
 // command slot rules for the CPU on this edge (sp = edges since the SPU request was taken on the
 // sampling edge S; SPU READ on S+4, SPU WRITE on S+5). SDRAM data bus: no WRITE 1..4 clocks after
@@ -429,6 +426,7 @@ always @(posedge clk3x) begin
 	if (rd_pipe[3]) begin
 		if (!cap[0]) lo_half <= dq_reg;
 		else begin
+			rbuf[cap[4:1]] <= {dq_reg, lo_half};
 			rcount_r       <= cap[5:1] + 1'd1;
 		end
 		cap <= cap + 1'd1;
