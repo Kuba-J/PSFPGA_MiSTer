@@ -718,6 +718,8 @@ module psf_dma (
                         ram_ena         <= 1'b1;
                      end
                   end else if (dma_data[23] || !toDevice) begin
+                     if (dma_data[23])
+                        dmaSettings_D_MADR <= dma_data[23:0];
                      dmaState <= STOPPING;
                      if (DICR[16 + activeChannel])
                         DICR_IRQs[activeChannel] <= 1'b1;
