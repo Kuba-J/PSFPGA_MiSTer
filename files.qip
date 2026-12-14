@@ -146,6 +146,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/ddr_arb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/axi256_ddr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/axi256_vram_fast.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/axi32_sdram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/sdram_shared.sv
 set_global_assignment -name VERILOG_FILE rtl/laxer/mdec/Fifo.v
 set_global_assignment -name VERILOG_FILE rtl/laxer/mdec/Fifo2.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/laxer/mdec/IDCT.sv

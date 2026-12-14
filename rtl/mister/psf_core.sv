@@ -235,7 +235,9 @@ wire [31:0] ram_awaddr, ram_araddr, ram_wdata, ram_rdata;
 wire  [3:0] ram_awid, ram_arid, ram_wstrb, ram_bid, ram_rid;
 wire  [7:0] ram_awlen, ram_arlen;
 wire        ram_awready, ram_wready, ram_bvalid, ram_arready, ram_rvalid, ram_rlast;
-`ifdef PSF_RAM_SDRAM2
+`ifdef PSF_RAM_SDRAM1
+wire        ram2_en = 1'b1;                                // main RAM always in the (shared) SDRAM module
+`elsif PSF_RAM_SDRAM2
 reg         ram2_en = 0;
 always @(posedge clk1x) if (reset) ram2_en <= SDRAM2_EN;   // decided at reset, never in the middle of a transaction
 `else
@@ -418,7 +420,27 @@ assign cd_dma_bs = '0;
 // window are redirected to the selected image
 wire [31:0] axi_araddr_bios = (axi_araddr[27:19] == 9'h038) ? {axi_araddr[31:21], bios_sel, axi_araddr[18:0]} : axi_araddr;
 
-`ifdef PSF_RAM_SDRAM2
+`ifdef PSF_RAM_SDRAM1
+
+// main RAM and SPU sound RAM in the one SDRAM module (second module not needed)
+sdram_shared u_axi_ram
+(
+	.clk_axi(clk1x), .rst_axi(system_reset),
+	.axi_awvalid_i(ram_awvalid), .axi_awaddr_i(ram_awaddr), .axi_awid_i(ram_awid), .axi_awlen_i(ram_awlen),
+	.axi_wvalid_i(ram_wvalid), .axi_wdata_i(ram_wdata), .axi_wstrb_i(ram_wstrb), .axi_wlast_i(ram_wlast), .axi_bready_i(ram_bready),
+	.axi_arvalid_i(ram_arvalid), .axi_araddr_i(ram_araddr), .axi_arid_i(ram_arid), .axi_arlen_i(ram_arlen), .axi_rready_i(ram_rready),
+	.axi_awready_o(ram_awready), .axi_wready_o(ram_wready), .axi_bvalid_o(ram_bvalid), .axi_bid_o(ram_bid),
+	.axi_arready_o(ram_arready), .axi_rvalid_o(ram_rvalid), .axi_rdata_o(ram_rdata), .axi_rid_o(ram_rid), .axi_rlast_o(ram_rlast),
+	.spu_reset(system_reset), .clear_req(main_clear_req), .clear_ack(main_clear_ack),
+	.spu_adr(spuram_adr), .spu_rd(spuram_rd), .spu_wr(spuram_wr), .spu_wdata(spuram_wdata), .spu_rdata(spuram_rdata),
+	.spu_idle_win(spuram_idle),
+	.clk3x(clk3x),
+	.SDRAM_DQ(SDRAM_DQ), .SDRAM_A(SDRAM_A), .SDRAM_DQML(SDRAM_DQML), .SDRAM_DQMH(SDRAM_DQMH), .SDRAM_BA(SDRAM_BA),
+	.SDRAM_nCS(SDRAM_nCS), .SDRAM_nWE(SDRAM_nWE), .SDRAM_nRAS(SDRAM_nRAS), .SDRAM_nCAS(SDRAM_nCAS),
+	.SDRAM_CKE(SDRAM_CKE), .SDRAM_CLK(SDRAM_CLK)
+);
+
+`elsif PSF_RAM_SDRAM2
 
 wire [12:0] r2_a;
 wire  [1:0] r2_ba;
@@ -530,6 +552,12 @@ assign c_be[4*8 +: 8]      = 8'b11 << {ld_addr_q[2:1], 1'b0};
 // ----------------------------------------------------------------------------- SPU
 wire        spu_tick;
 wire [15:0] cd_left, cd_right;
+`ifdef PSF_RAM_SDRAM1
+// sound RAM port of the shared SDRAM controller (no SPU: never accessed, refresh any time)
+wire [17:0] spuram_adr;
+wire        spuram_rd, spuram_wr, spuram_idle;
+wire [15:0] spuram_wdata, spuram_rdata;
+`endif
 
 `ifdef PSF_FULL
 // Laxer3a SPU (default), sound RAM in the SDRAM module -> not a DDR3 client
@@ -544,9 +572,14 @@ psf_spu_laxer u_spu
 	.p2m_dreq_o(spu_p2m_dreq), .p2m_valid_o(spu_p2m_valid), .p2m_data_o(spu_p2m_data), .p2m_accept_i(spu_p2m_accept),
 	.spu_tick(spu_tick), .cd_left(cd_left), .cd_right(cd_right),
 	.sound_out_left(sound_out_left), .sound_out_right(sound_out_right),
+`ifdef PSF_RAM_SDRAM1
+	.ram_adr_o(spuram_adr), .ram_rd_o(spuram_rd), .ram_wr_o(spuram_wr), .ram_wdata_o(spuram_wdata),
+	.ram_rdata_i(spuram_rdata), .ram_idle_win_o(spuram_idle)
+`else
 	.SDRAM_DQ(SDRAM_DQ), .SDRAM_A(SDRAM_A), .SDRAM_DQML(SDRAM_DQML), .SDRAM_DQMH(SDRAM_DQMH), .SDRAM_BA(SDRAM_BA),
 	.SDRAM_nCS(SDRAM_nCS), .SDRAM_nWE(SDRAM_nWE), .SDRAM_nRAS(SDRAM_nRAS), .SDRAM_nCAS(SDRAM_nCAS),
 	.SDRAM_CKE(SDRAM_CKE), .SDRAM_CLK(SDRAM_CLK)
+`endif
 );
 assign c_req[1] = 1'b0;
 assign c_addr[1*28 +: 28] = 28'd0;
@@ -568,7 +601,12 @@ psf_mdec_laxer u_mdec
 );
 
 `else
+`ifdef PSF_RAM_SDRAM1
+assign spuram_adr = 18'd0; assign spuram_rd = 1'b0; assign spuram_wr = 1'b0; assign spuram_wdata = 16'd0;
+assign spuram_idle = 1'b1;
+`else
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
+`endif
 psf_spu_dummy u_spu
 (
 	.clk1x(clk1x), .reset(system_reset),

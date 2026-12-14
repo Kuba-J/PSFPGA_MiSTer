@@ -42,6 +42,15 @@ module psf_spu_laxer
 	output reg [15:0] sound_out_left,
 	output reg [15:0] sound_out_right,
 
+`ifdef PSF_RAM_SDRAM1
+	// sound RAM in the shared SDRAM controller (sdram_shared.sv, in psf_core)
+	output     [17:0] ram_adr_o,
+	output            ram_rd_o,
+	output            ram_wr_o,
+	output     [15:0] ram_wdata_o,
+	input      [15:0] ram_rdata_i,
+	output            ram_idle_win_o    // no sound RAM access for a while: refresh window
+`else
 	inout      [15:0] SDRAM_DQ,
 	output     [12:0] SDRAM_A,
 	output            SDRAM_DQML,
@@ -53,6 +62,7 @@ module psf_spu_laxer
 	output            SDRAM_nCAS,
 	output            SDRAM_CKE,
 	output            SDRAM_CLK
+`endif
 );
 
 // ------------------------------------------------------------------ SPU core
@@ -133,6 +143,35 @@ always @(posedge clk1x) begin
 	end
 end
 
+`ifdef PSF_RAM_SDRAM1
+assign ram_adr_o   = ram_adr;
+assign ram_rd_o    = ram_rd;
+assign ram_wr_o    = ram_wr;
+assign ram_wdata_o = ram_wdata;
+assign ram_rdata   = ram_rdata_i;
+
+// Refresh window: the sample is sent out (VALIDOUT) in the 2nd last reverb voice slots; the
+// rest of the reverb pass has no sound RAM access (next access: voice 0 of the next sample,
+// about 66 cycles after VALIDOUT). The window covers the 40 cycles after VALIDOUT.
+reg [5:0] idle_cnt = 0;
+always @(posedge clk1x) begin
+	if (reset) idle_cnt <= 0;
+	else if (validout) idle_cnt <= 6'd40;
+	else if (idle_cnt != 0) idle_cnt <= idle_cnt - 1'd1;
+end
+assign ram_idle_win_o = (idle_cnt != 0);
+
+`ifdef SIM_SDRAM_MODEL
+// the window (and 6 cycles after it, refresh still running) must not see a sound RAM access
+reg [3:0] idle_tail = 0;
+always @(posedge clk1x) begin
+	if (idle_cnt != 0) idle_tail <= 4'd6;
+	else if (idle_tail != 0) idle_tail <= idle_tail - 1'd1;
+	if (!reset && (idle_cnt != 0 || idle_tail != 0) && (ram_rd || ram_wr))
+		$fatal(1, "psf_spu_laxer: sound RAM access in the refresh window");
+end
+`endif
+`else
 sdram_spu u_sdram
 (
 	.clk1x(clk1x), .clk3x(clk3x), .spu_reset(reset),
@@ -142,6 +181,7 @@ sdram_spu u_sdram
 	.SDRAM_BA(SDRAM_BA), .SDRAM_nCS(SDRAM_nCS), .SDRAM_nWE(SDRAM_nWE), .SDRAM_nRAS(SDRAM_nRAS),
 	.SDRAM_nCAS(SDRAM_nCAS), .SDRAM_CKE(SDRAM_CKE), .SDRAM_CLK(SDRAM_CLK)
 );
+`endif
 
 // ------------------------------------------------------------------ CPU register access
 localparam S_IDLE = 3'd0, S_LO = 3'd1, S_LOW = 3'd2, S_HI = 3'd3, S_HIW = 3'd4, S_DONE = 3'd5;

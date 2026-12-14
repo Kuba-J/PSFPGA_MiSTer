@@ -37,3 +37,7 @@ set_false_path -hold -from [get_registers {*axi256_ddr:u_axi_main|cmd_*}] -to [g
 # covered by the clk1x -> clk3x multicycle 2 above). Node-level exceptions override clock-level ones.
 set_multicycle_path -from [get_registers {*axi32_sdram:*|t1}] -to [get_registers {*axi32_sdram:*|t1_d}] -setup -end 1
 set_multicycle_path -from [get_registers {*axi32_sdram:*|t1}] -to [get_registers {*axi32_sdram:*|t1_d}] -hold -end 0
+
+# sdram_shared.sv (main RAM + SPU sound RAM in one SDRAM module): same phase detector.
+set_multicycle_path -from [get_registers {*sdram_shared:*|t1}] -to [get_registers {*sdram_shared:*|t1_d}] -setup -end 1
+set_multicycle_path -from [get_registers {*sdram_shared:*|t1}] -to [get_registers {*sdram_shared:*|t1_d}] -hold -end 0
