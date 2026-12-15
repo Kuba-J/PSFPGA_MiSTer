@@ -112,7 +112,10 @@ always @ (posedge clk_i )
 if (rst_i)
     posted_wr_q <= 1'b0;
 else
-    posted_wr_q <= !mem_isolate_i && !io_access_w && (mem_wr_i != 4'b0) && mem_accept_o;
+    // All writes are posted, I/O included (PS1 write queue; PSX_MiSTer memorymux posts internal I/O
+    // writes in 1 cycle): the CPU continues once the request FIFO has taken the write. Order is kept,
+    // a later read waits in the FIFO until the write is answered.
+    posted_wr_q <= !mem_isolate_i && (mem_wr_i != 4'b0) && mem_accept_o;
 
 reg cache_ctrl_q;
 
@@ -252,13 +255,21 @@ localparam [3:0] RAM_RD_MIN = `RAM_RD_MIN_OVR;
 `else
 localparam [3:0] RAM_RD_MIN = 4'd3;
 `endif
+// Internal I/O read (1F801xxx): the PS1 CPU stalls on a bus read for a fixed
+// time (PSX_MiSTer memorymux IDLE->BUSREADREQUEST->BUSREAD). iomux returns the
+// data 2 cycles after the request is accepted; it is held here until IO_RD_MIN
+// cycles have passed, so a load costs 5 cycles as on hardware (DMA tests:
+// EMPTY 11, SETUP 18/22).
+localparam [3:0] IO_RD_MIN = 4'd5;
 wire      rd_is_ram_w = req_w[69];
+wire      rd_is_io_w  = (req_w[28:12] == 17'h1F801);
 reg       rd_ram_pend_q;
 reg [3:0] rd_lat_q;
+reg [3:0] rd_min_q;
 reg       rd_held_q;
 reg [31:0] rd_held_data_q;
 reg       rd_held_err_q;
-wire      rd_lat_ok_w  = !rd_ram_pend_q || (rd_lat_q >= RAM_RD_MIN);
+wire      rd_lat_ok_w  = !rd_ram_pend_q || (rd_lat_q >= rd_min_q);
 wire      rd_deliver_w = (axi_rvalid_i && rd_lat_ok_w) || (rd_held_q && rd_lat_ok_w);
 
 always @ (posedge clk_i )
@@ -266,14 +277,16 @@ if (rst_i)
 begin
     rd_ram_pend_q <= 1'b0;
     rd_lat_q      <= 4'd0;
+    rd_min_q      <= 4'd0;
     rd_held_q     <= 1'b0;
 end
 else
 begin
-    if (read_complete_w && rd_is_ram_w)
+    if (read_complete_w && (rd_is_ram_w || rd_is_io_w))
     begin
         rd_ram_pend_q <= 1'b1;
         rd_lat_q      <= 4'd1;
+        rd_min_q      <= rd_is_io_w ? IO_RD_MIN : RAM_RD_MIN;
     end
     else if (rd_ram_pend_q && !rd_lat_ok_w)
         rd_lat_q <= rd_lat_q + 4'd1;
@@ -325,7 +338,7 @@ always @ (posedge clk_i )
 if (rst_i)
     squash_wr_ack_q <= 1'b0;
 else if (write_complete_w)
-    squash_wr_ack_q <= req_is_write_w && req_is_posted_w;
+    squash_wr_ack_q <= req_is_write_w;              // every write was acknowledged when posted
 else if (axi_bvalid_i)
     squash_wr_ack_q <= 1'b0;
 

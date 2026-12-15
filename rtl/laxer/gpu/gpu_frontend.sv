@@ -24,6 +24,7 @@ module gpu_frontend(
 	input	[31:0]			cpuDataIn,
 	output	[31:0]			cpuDataOut,
 	output					cpuDataOutValid,
+	output	[31:0]			o_gpuReadLatch,		// GPUREAD register (last VRAM word / GPU info)
 	
 	output					o_rstGPU,
 	output					o_rstCmd,
@@ -190,6 +191,7 @@ end
 
 assign cpuDataOut		= pDataOut;
 assign cpuDataOutValid	= pDataOutValid;
+assign o_gpuReadLatch	= regGpuInfo;
 //---------------------------------------------------------------
 
 /*

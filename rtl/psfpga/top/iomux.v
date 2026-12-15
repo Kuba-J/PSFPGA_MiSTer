@@ -371,31 +371,36 @@ reg [STATE_W-1:0] next_state_r;
 
 reg               output_stall_r;
 
+// Bus model (PSX_MiSTer memorymux): an internal I/O write occupies the bus
+// for one cycle (it is posted: acknowledged as soon as the device takes the
+// strobe), an internal I/O read completes when the device returns data.
+// The next access is accepted in the same cycle that the current one
+// completes, so back-to-back accesses do not pay an extra IDLE cycle.
+wire access_done_w = (state_q == STATE_ACCESS) && ~output_stall_r;
+wire wr_done_w     = access_done_w && we_q;
+wire rd_done_w     = (state_q == STATE_RESP);
+wire accept_w      = inport_cyc_i && inport_stb_i && ~inport_stall_o;
+
 always @ *
 begin
     next_state_r = state_q;
 
     case (state_q)
-    STATE_IDLE :
-    begin
-        // TODO: The reason for this SM is handle access unrolling to narrow regions, etc
-        // One cycle of latency can be removed easily here, at the expense of the critical path...
-        if (inport_cyc_i && inport_stb_i && ~inport_stall_o)
-            next_state_r = invalid_addr_w ? STATE_ERR : STATE_ACCESS;
-    end
     STATE_ACCESS:
     begin
           if (~output_stall_r)
-              next_state_r = STATE_RESP;
-    end    
+              next_state_r = we_q ? STATE_IDLE : STATE_RESP;
+    end
     STATE_ERR, STATE_RESP:
     begin
         next_state_r = STATE_IDLE;
     end
     default :
        ;
-
     endcase
+
+    if (accept_w)
+        next_state_r = invalid_addr_w ? STATE_ERR : STATE_ACCESS;
 end
 
 // Update state
@@ -405,7 +410,7 @@ if (rst_i)
 else
     state_q <= next_state_r;
 
-assign inport_stall_o = (state_q != STATE_IDLE);
+assign inport_stall_o = !((state_q == STATE_IDLE) || wr_done_w || rd_done_w);
 
 //-----------------------------------------------------------------
 // Address / Data 
@@ -766,7 +771,7 @@ begin
     endcase    
 end
 
-assign inport_ack_o     = (state_q == STATE_RESP) & outport_ack_r;
+assign inport_ack_o     = wr_done_w || ((state_q == STATE_RESP) & ~we_q & outport_ack_r);
 assign inport_data_rd_o = outport_data_r;
 assign inport_err_o     = (state_q == STATE_ERR);
 

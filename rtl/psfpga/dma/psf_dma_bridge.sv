@@ -166,6 +166,7 @@ wire        stall1_w, stall2_w, stall4_w, spu_wr_stall_w;
 wire [ 2:0] st_ch_w;
 wire        st_todev_w, st_working_w;
 wire [16:0] st_wordcount_w;
+wire [ 1:0] st_sync_w;
 wire [ 6:0] st_fifoin_w;
 wire        st_write_pipe_busy_w, st_write_near_empty_w;
 
@@ -260,6 +261,7 @@ psf_dma u_core
     ,.st_toDevice(st_todev_w)
     ,.st_working(st_working_w)
     ,.st_wordcount(st_wordcount_w)
+    ,.st_syncMode(st_sync_w)
     ,.st_fifoInLevel(st_fifoin_w)
     ,.st_write_pipe_busy(st_write_pipe_busy_w)
     ,.st_write_near_empty(st_write_near_empty_w)
@@ -368,7 +370,11 @@ reg        gather_q;
 
 wire [18:0] wf_word_w = wf_adr_w[20:2];
 wire merge_channel_w = !st_todev_w && (st_ch_w == 3'd1 || st_ch_w == 3'd2);
-wire start_w = !wf_empty_w && !gather_q && !aw_pend_q && !w_pend_q && (bout_q < 6'd30);
+// The next write is loaded in the cycle the current one is handed over (AW and last W beat taken),
+// so single-word streams (OTC, CD, SPU) issue one AXI write per clock instead of one per two.
+wire slot_free_w = (!aw_pend_q || (mem_awvalid_o && mem_awready_i)) &&
+                   (!w_pend_q  || (mem_wvalid_o && mem_wready_i && mem_wlast_o));
+wire start_w = !wf_empty_w && !gather_q && slot_free_w && (bout_q < 6'd30);
 wire append_w = gather_q && !wf_empty_w && same_row_q && (wf_word_w == next_word_q);
 assign wf_read_w = start_w || append_w;
 
@@ -513,15 +519,22 @@ wire act1_w = st_working_w && !st_todev_w && (st_ch_w == 3'd1);
 wire act2_w = st_working_w && !st_todev_w && (st_ch_w == 3'd2);
 wire act4_w = st_working_w && !st_todev_w && (st_ch_w == 3'd4);
 
-// MDEC1
+// A device data port read always completes on the console. In manual mode (sync mode 0) the DMA reads
+// the port without waiting for DREQ, so a device with no output data (no valid word, no DREQ) answers
+// with its empty-port value instead of holding the channel (and the CPU) forever. In request modes the
+// transfer is paced by DREQ and only real device words are taken.
+wire manual_w = (st_sync_w == 2'd0);
+
+// MDEC1 (empty output FIFO reads FFFFFFFF, as PSX_MiSTer mdec dma_readdata)
 reg [31:0] p1_mem [0:3]; reg [1:0] p1_wp, p1_rp; reg [2:0] p1_cnt;
 assign mdec_p2m_accept_o = !mdec_reset_i && act1_w && (p1_cnt < 3'd4) && ({14'd0, p1_cnt} < st_wordcount_w);
-wire p1_push = mdec_p2m_valid_i && mdec_p2m_accept_o;
+wire p1_empty_w = manual_w && !mdec_p2m_valid_i && !mdec_p2m_dreq_i;
+wire p1_push = (mdec_p2m_valid_i || p1_empty_w) && mdec_p2m_accept_o;
 wire p1_pop  = mdec_rd_en_w;
 always @(posedge clk_i)
 if (rst_i || mdec_reset_i) begin p1_wp <= 0; p1_rp <= 0; p1_cnt <= 0; end
 else begin
-    if (p1_push) begin p1_mem[p1_wp] <= mdec_p2m_data_i; p1_wp <= p1_wp + 1'd1; end
+    if (p1_push) begin p1_mem[p1_wp] <= mdec_p2m_valid_i ? mdec_p2m_data_i : 32'hFFFFFFFF; p1_wp <= p1_wp + 1'd1; end
     if (p1_pop) p1_rp <= p1_rp + 1'd1;
     p1_cnt <= p1_cnt + (p1_push ? 3'd1 : 3'd0) - (p1_pop ? 3'd1 : 3'd0);
 end
@@ -562,7 +575,7 @@ assign stall4_w      = (p4_cnt == 0);
 //-----------------------------------------------------------------
 // Device requests
 //-----------------------------------------------------------------
-// GPU DMA direction: Laxer GPU raises m2p_dreq only in direction 2 (CPU->GP0), p2m_dreq only in 3
+// GPU DMA direction: Laxer GPU raises m2p_dreq in directions 1 and 2 (to GP0), p2m_dreq only in 3
 reg gpu_dir_m2p_q;
 always @(posedge clk_i)
 if (rst_i)                gpu_dir_m2p_q <= 1'b1;

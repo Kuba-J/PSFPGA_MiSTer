@@ -94,6 +94,7 @@ module psf_dma (
    output logic        st_toDevice,
    output logic        st_working,
    output logic [16:0] st_wordcount,
+   output logic  [1:0] st_syncMode,        // CHCR sync mode of the active channel (0 = manual)
    output logic  [6:0] st_fifoInLevel,
    output logic        st_write_pipe_busy,
    output logic        st_write_near_empty,
@@ -1049,6 +1050,7 @@ module psf_dma (
    assign st_toDevice         = toDevice;
    assign st_working          = ((dmaState == WORKING || dmaState == SLOWDOWN) && !dma1_cancel);
    assign st_wordcount        = wordcount;
+   assign st_syncMode         = dmaSettings_D_CHCR[10:9];
    assign st_fifoInLevel      = fifoIn_level;
    assign st_write_pipe_busy  = fifoOut_Wr | fifoOut_Wr_prev;
    assign st_write_near_empty = fifoOut_NearEmpty_3x;

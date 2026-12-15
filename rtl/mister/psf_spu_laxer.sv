@@ -184,8 +184,10 @@ sdram_spu u_sdram
 `endif
 
 // ------------------------------------------------------------------ CPU register access
-localparam S_IDLE = 3'd0, S_LO = 3'd1, S_LOW = 3'd2, S_HI = 3'd3, S_HIW = 3'd4, S_DONE = 3'd5;
-reg  [2:0] st = S_IDLE;
+localparam S_IDLE = 4'd0, S_LO = 4'd1, S_LOW = 4'd2, S_HI = 4'd3, S_HIW = 4'd4, S_DONE = 4'd5,
+           S_DWL = 4'd6, S_DWH = 4'd7, S_DWHW = 4'd8;   // DMA word -> data port 1F801DA8 (not DMA write mode)
+reg  [3:0] st = S_IDLE;
+reg        dw_accept = 1'b0;
 reg [15:0] rd_lo, rd_hi;
 wire       need_lo = |cfg_sel_i[1:0];
 wire       need_hi = |cfg_sel_i[3:2];
@@ -197,10 +199,21 @@ always @(posedge clk1x) begin
 	spu_rd    <= 1'b0;
 	spu_wr    <= 1'b0;
 	cfg_ack_o <= 1'b0;
+	dw_accept <= 1'b0;
 	if (reset) begin
 		st <= S_IDLE;
 	end else case (st)
-		S_IDLE: if (cfg_stb_i) begin
+		// On the console a DMA word for the SPU is a bus write to the transfer FIFO (1F801DA8) and the
+		// transfer completes in every SPUCNT transfer mode; the mode only decides what the SPU does
+		// with the FIFO and whether DREQ is set. Outside DMA write mode the word goes to the data port
+		// like a CPU write (low half first), so the channel never waits for a mode the game didn't set.
+		S_IDLE: if (!cfg_stb_i && m2p_valid_i && !dma_write_mode && mw_cnt == 0 && !dw_accept) begin
+			spu_cs   <= 1'b1;
+			spu_wr   <= 1'b1;
+			spu_addr <= 10'h1A8;
+			spu_din  <= m2p_data_i[15:0];
+			st       <= S_DWL;
+		end else if (cfg_stb_i) begin
 			if (need_lo) begin
 				spu_cs   <= 1'b1;
 				spu_rd   <= ~cfg_we_i;
@@ -239,6 +252,18 @@ always @(posedge clk1x) begin
 			cfg_data_rd_o <= {need_hi ? rd_hi : rd_lo, need_lo ? rd_lo : rd_hi};
 			st            <= S_IDLE;
 		end
+		S_DWL: st <= S_DWH;
+		S_DWH: begin
+			spu_cs   <= 1'b1;
+			spu_wr   <= 1'b1;
+			spu_addr <= 10'h1A8;
+			spu_din  <= m2p_data_i[31:16];
+			st       <= S_DWHW;
+		end
+		S_DWHW: begin
+			dw_accept <= 1'b1;                                // word taken, source may advance
+			st        <= S_IDLE;
+		end
 		default: st <= S_IDLE;
 	endcase
 end
@@ -254,7 +279,7 @@ assign dma_half     = (mw_cnt == 2'd2) ? mw_data[15:0] : mw_data[31:16];
 // This also keeps the active DMA bridge's CPU hold until the entire word is delivered.
 wire mw_start = dma_write_mode && (mw_cnt == 0) && (st == S_IDLE) && !cfg_stb_i;
 assign dma_write_pending = (mw_cnt != 0);
-assign m2p_accept_o = !reset && dma_write_mode && spudack && (mw_cnt == 2'd1);
+assign m2p_accept_o = !reset && ((dma_write_mode && spudack && (mw_cnt == 2'd1)) || dw_accept);
 assign m2p_dreq_o   = !reset && dma_write_mode && spu_fifo_empty && !dma_write_pending;
 
 // ------------------------------------------------------------------ DMA read (SPU -> memory)
@@ -268,8 +293,10 @@ reg   [4:0] pr_count = 0;
 reg         pr_draining = 0;
 assign dma_read_ready = !reset && dma_read_mode && pr_draining && (pr_count != 0);
 assign dma_read_fill = !reset && dma_read_mode && !pr_draining;
-assign p2m_valid_o = dma_read_ready;
-assign p2m_data_o  = pr_mem[pr_rp];
+// Outside DMA read mode the transfer FIFO has no data for the DMA: the word reads as 0 (PSX_MiSTer
+// returns 0 from an empty FIFO) and the channel completes as on the console. DREQ stays off.
+assign p2m_valid_o = dma_read_ready || (!reset && !dma_read_mode);
+assign p2m_data_o  = dma_read_mode ? pr_mem[pr_rp] : 32'd0;
 assign p2m_dreq_o  = dma_read_ready;
 wire pr_take_half = dma_read_mode && mw_cnt == 0 && spudreq && !spudack &&
                     !pr_draining && (pr_count < 5'd16) && st == S_IDLE && !cfg_stb_i;

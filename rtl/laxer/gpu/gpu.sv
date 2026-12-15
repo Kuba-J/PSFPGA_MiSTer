@@ -323,7 +323,7 @@ end
 wire        canWriteFIFO	= inst_fifo_space_w;
 assign gpu_cpu_gp0_ready_o = inst_fifo_space_w;
 wire        writeFifo = !abort_request && (((gpuAdr == 2'b00) & gpuSel & write & canWriteFIFO) ||
-                           (gpu_m2p_valid_o && inst_fifo_space_w && (GPU_REG_DMADirection == DMA_CPUtoGP0)));
+                           (gpu_m2p_valid_o && inst_fifo_space_w));   // a DMA word is a GP0 write in every DMA direction
 
 wire        isFifoEmpty32  = ~inst_fifo_ready_w;
 
@@ -334,6 +334,7 @@ assign      inst_fifo_pop_w = !abort_work && (readFifo | accept_cv_data_w);
 assign dbg_canWrite = canWriteFIFO;
 `endif
 
+wire [31:0] gpuReadLatch;
 // From OUTPUT Fifo (vram->cpu/dma)
 //---------------------------------------------------------------
 wire        vc_pixels_valid_w;
@@ -586,12 +587,19 @@ wire [255:0] fl_mem_dataOut;
 reg	   dmaDataRequest; // Bit 25
 wire   gpuReadySendToCPU;
 
-assign gpu_m2p_dreq_i   = (GPU_REG_DMADirection == DMA_CPUtoGP0) && isFifoEmpty32 && !parserWaitingParams && !abort_work;
+// DMA request as GPUSTAT.25 (PSX_MiSTer gpu_dmaRequest): direction 1 = FIFO not full, 2 = ready for a DMA block.
+assign gpu_m2p_dreq_i   = (((GPU_REG_DMADirection == DMA_CPUtoGP0) && isFifoEmpty32 && !parserWaitingParams) ||
+                           ((GPU_REG_DMADirection == DMA_FIFO) && canWriteFIFO)) && !abort_work;
 assign gpu_m2p_accept_i = inst_fifo_space_w && !abort_request;
 
 assign gpu_p2m_dreq_i  = (GPU_REG_DMADirection == DMA_GP0toCPU) && vc_pixels_valid_w && !abort_work;
-assign gpu_p2m_valid_i = gpu_p2m_dreq_i;
-assign gpu_p2m_data_i  = vc_pixels_data_w;
+// A DMA read of GPUREAD completes like a CPU read: when no VRAM->CPU copy is running (no word will
+// come) it returns the GPUREAD register (last value / GPU info), the same condition under which a CPU
+// read of GPUREAD is answered (gpu_cpu_gpuread_ready_o). DREQ is unchanged, so request-mode DMA is
+// still paced by VRAM words only.
+wire   gpuread_idle_w  = !abort_work && !(isCopyVCActive || (activateCopy && bIsCopyVCCommand)) && !vc_pixels_valid_w;
+assign gpu_p2m_valid_i = gpu_p2m_dreq_i || gpuread_idle_w;
+assign gpu_p2m_data_i  = vc_pixels_valid_w ? vc_pixels_data_w : gpuReadLatch;
 
 //---------------------------------------------------------------
 // FRONT END
@@ -617,6 +625,7 @@ gpu_frontend gpu_frontend_instance (
 	.cpuDataIn						(cpuDataIn),
 	.cpuDataOut						(cpuDataOut),
 	.cpuDataOutValid				(validDataOut),
+	.o_gpuReadLatch					(gpuReadLatch),
 	
 	.o_rstGPU						(rstGPU),
 	.o_rstCmd						(rstCmd),
