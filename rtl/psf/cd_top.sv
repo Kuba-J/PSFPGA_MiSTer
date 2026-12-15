@@ -1932,10 +1932,10 @@ module cd_top (
          if (seekOnDiskCmd || seekOnDiskDrive || seekOnDiskPlay) begin
             if (seekOnDiskPlay) begin
                readLBA <= playLBA;
-               if (playLBA > currentLBA) diffLBA <= playLBA - currentLBA; else diffLBA <= currentLBA - playLBA;
+               if (playLBA > physicalLBA) diffLBA <= playLBA - physicalLBA; else diffLBA <= physicalLBA - playLBA;
             end else begin
                readLBA <= seekLBA;
-               if (seekLBA > currentLBA) diffLBA <= seekLBA - currentLBA; else diffLBA <= currentLBA - seekLBA;
+               if (seekLBA > physicalLBA) diffLBA <= seekLBA - physicalLBA; else diffLBA <= physicalLBA - seekLBA;
             end
             readOnDisk <= 1'b1;
             if (seekOnDiskCmd) begin
@@ -1972,9 +1972,10 @@ module cd_top (
 
             addSeekTime <= 1'b1;
 
-            seekSpt_v = 5'(getSectorsPerTrack(int'(currentLBA)));
+            // seek from the head position (physicalLBA, one track back after a Pause), as DuckStation
+            seekSpt_v = 5'(getSectorsPerTrack(int'(physicalLBA)));
             if (diffLBA <= 19'(seekSpt_v)) begin
-               if (readLBA > currentLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
+               if (readLBA > physicalLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
                else                      seekTimeMul <= (diffLBA >= 19'(seekSpt_v - 5'd1)) ? 8'd0 : 8'(19'(seekSpt_v) - diffLBA - 19'd1);
             end
             // todo: research more accurate values
@@ -2126,6 +2127,7 @@ module cd_top (
             internalStatus[7:5]   <= 3'b000; // ClearActiveBits
             internalStatus[1]     <= 1'b0;   //motor off
             currentLBA            <= '0;
+            physicalLBA           <= '0;
          end
 
          if (drive_stop) begin
