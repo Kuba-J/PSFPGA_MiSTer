@@ -436,6 +436,8 @@ wire           cpu_inhibit_w;
 wire           cd3_rd_w;
 wire           cpu_paused_w;
 wire           dma_ram_wr_busy_w;
+wire           cpu_i_arvalid_arb_w;
+wire           cpu_i_arready_arb_w;
 wire  [ 31:0]  mc_spu_delay_w;
 wire  [ 31:0]  mc_cdrom_delay_w;
 wire  [ 31:0]  mc_com_delay_w;
@@ -686,6 +688,24 @@ assign mdec_p2m_valid_w = mdec_p2m_valid_i;
 assign mdec_p2m_data_w = mdec_p2m_data_i;
 
 
+//-----------------------------------------------------------------
+// I-cache refills wait while DMA RAM writes are still on the way (as the CPU data accesses in
+// axi4_wb_tap), so code a DMA has just written is never fetched from RAM before it is there.
+// A refill already presented to the arbiter is not withdrawn (AXI: ARVALID stays until ARREADY).
+//-----------------------------------------------------------------
+reg  cpu_i_ar_presented_q;
+wire cpu_i_ar_hold_w = dma_ram_wr_busy_w && !cpu_i_ar_presented_q;
+assign cpu_i_arvalid_arb_w = cpu_i_arvalid_w & ~cpu_i_ar_hold_w;
+assign cpu_i_arready_w     = cpu_i_arready_arb_w & ~cpu_i_ar_hold_w;
+always @ (posedge clk_i )
+if (rst_i)
+    cpu_i_ar_presented_q <= 1'b0;
+else if (cpu_i_arvalid_arb_w && cpu_i_arready_arb_w)
+    cpu_i_ar_presented_q <= 1'b0;
+else if (cpu_i_arvalid_arb_w)
+    cpu_i_ar_presented_q <= 1'b1;
+
+
 mem_arb
 u_mem_arb
 (
@@ -721,7 +741,7 @@ u_mem_arb
     ,.inport1_wstrb_i(cpu_i_wstrb_w)
     ,.inport1_wlast_i(cpu_i_wlast_w)
     ,.inport1_bready_i(cpu_i_bready_w)
-    ,.inport1_arvalid_i(cpu_i_arvalid_w)
+    ,.inport1_arvalid_i(cpu_i_arvalid_arb_w)
     ,.inport1_araddr_i(cpu_i_araddr_w)
     ,.inport1_arid_i(cpu_i_arid_w)
     ,.inport1_arlen_i(cpu_i_arlen_w)
@@ -793,7 +813,7 @@ u_mem_arb
     ,.inport1_bvalid_o(cpu_i_bvalid_w)
     ,.inport1_bresp_o(cpu_i_bresp_w)
     ,.inport1_bid_o(cpu_i_bid_w)
-    ,.inport1_arready_o(cpu_i_arready_w)
+    ,.inport1_arready_o(cpu_i_arready_arb_w)
     ,.inport1_rvalid_o(cpu_i_rvalid_w)
     ,.inport1_rdata_o(cpu_i_rdata_w)
     ,.inport1_rresp_o(cpu_i_rresp_w)

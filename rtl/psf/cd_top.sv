@@ -217,6 +217,14 @@ module cd_top (
 
    logic [18:0] currentLBA;                         // 0..524287
    logic [18:0] physicalLBA;
+   // Head position for the seek start. The disc keeps turning: while the motor runs and the drive
+   // is idle (paused / after a seek) the head goes on sector by sector inside the hold window of
+   // the current track (the same window as the GetLocP position), one sector per sector time.
+   // physicalLBA (GetLocP) is unchanged.
+   logic [18:0] headLBA                   = '0;
+   logic [26:0] headTick                  = '0;
+   logic  [4:0] head_spt_q                = 5'd8;
+   logic [18:0] seekStartLBA              = '0;
    logic [18:0] seekLBA;
    logic [18:0] playLBA;
    logic [18:0] diffLBA;
@@ -459,6 +467,25 @@ module cd_top (
       else if (mm <= 67) return 20;
       else if (mm <= 74) return 21;
       else               return 22;
+   endfunction
+
+   // same table as getSectorsPerTrack, by LBA compares (minute m starts at m * 4500)
+   function automatic logic [4:0] sptOfLBA(input logic [18:0] lba);
+      if      (lba <  19'd4500)   return 5'd8;
+      else if (lba <  19'd22500)  return 5'd9;
+      else if (lba <  19'd36000)  return 5'd10;
+      else if (lba <  19'd54000)  return 5'd11;
+      else if (lba <  19'd76500)  return 5'd12;
+      else if (lba <  19'd108000) return 5'd13;
+      else if (lba <  19'd126000) return 5'd14;
+      else if (lba <  19'd148500) return 5'd15;
+      else if (lba <  19'd180000) return 5'd16;
+      else if (lba <  19'd202500) return 5'd17;
+      else if (lba <  19'd238500) return 5'd18;
+      else if (lba <  19'd274500) return 5'd19;
+      else if (lba <  19'd306000) return 5'd20;
+      else if (lba <  19'd337500) return 5'd21;
+      else                        return 5'd22;
    endfunction
 
    assign fullyIdle = (!cmd_busy && !working && !driveBusy && sectorFetchState == SFETCH_IDLE && sectorProcessState == SPROC_IDLE && copyState == COPY_IDLE);
@@ -1651,6 +1678,8 @@ module cd_top (
    // drive
    logic        skipreading;
    logic [18:0] physicalLBANew;
+   logic [18:0] head_base_v;
+   logic [18:0] seek_start_v;
    logic  [4:0] phy_spt_v;
    logic  [4:0] seekSpt_v;
 
@@ -1730,6 +1759,7 @@ module cd_top (
                limitDelayTime <= 1'b0;
             end
             diffLBA <= currentLBA;
+            seekStartLBA <= currentLBA;
 
          end else begin
             driveBusy  <= 1'b0;
@@ -1760,6 +1790,21 @@ module cd_top (
          startMotor <= 1'b0;
 
          internalStatus_1 <= internalStatus;
+
+         // head position moves with the disc while the motor runs and the drive is idle
+         head_spt_q <= sptOfLBA(currentLBA);
+         if (internalStatus[1] && driveState == DRIVE_IDLE) begin
+            if (headTick >= driveREADSPEED - 27'd1) begin
+               headTick <= '0;
+               head_base_v = (currentLBA < 19'(head_spt_q)) ? currentLBA : currentLBA - (19'(head_spt_q) - 19'd1);
+               if (headLBA < head_base_v || headLBA >= head_base_v + 19'(head_spt_q) - 19'd1)
+                  headLBA <= head_base_v;            // into the window / wrap to its start
+               else
+                  headLBA <= headLBA + 19'd1;
+            end else
+               headTick <= headTick + 27'd1;
+         end else
+            headTick <= '0;
 
          if ((driveState != DRIVE_READING && !startReading) || XA_write || !mdec_idle)
             allow_speedhack <= 1'b0;
@@ -1807,6 +1852,7 @@ module cd_top (
 
                   currentLBA  <= lastReadSector;
                   physicalLBA <= lastReadSector;
+                  headLBA     <= lastReadSector;
 
                end
 
@@ -1892,6 +1938,7 @@ module cd_top (
                         driveBusy   <= 1'b1;
                         currentLBA  <= lastReadSector;
                         physicalLBA <= lastReadSector;
+                        headLBA     <= lastReadSector;
                         for (int i = 0; i < 12; i++)
                            subdata[i] <= nextSubdata[i];
                         readOnDisk  <= 1'b1;
@@ -1930,12 +1977,18 @@ module cd_top (
          seekLBA <= 19'(int'(setLocMinute) * FRAMES_PER_MINUTE + int'(setLocSecond) * FRAMES_PER_SECOND + int'(setLocFrame));
 
          if (seekOnDiskCmd || seekOnDiskDrive || seekOnDiskPlay) begin
+            // seek start: the target of a seek that is still running, else the head position
+            if (driveState == DRIVE_SEEKLOGICAL || driveState == DRIVE_SEEKPHYSICAL || driveState == DRIVE_SEEKIMPLICIT)
+               seek_start_v = readLBA;
+            else
+               seek_start_v = headLBA;
+            seekStartLBA <= seek_start_v;
             if (seekOnDiskPlay) begin
                readLBA <= playLBA;
-               if (playLBA > physicalLBA) diffLBA <= playLBA - physicalLBA; else diffLBA <= physicalLBA - playLBA;
+               if (playLBA > seek_start_v) diffLBA <= playLBA - seek_start_v; else diffLBA <= seek_start_v - playLBA;
             end else begin
                readLBA <= seekLBA;
-               if (seekLBA > physicalLBA) diffLBA <= seekLBA - physicalLBA; else diffLBA <= physicalLBA - seekLBA;
+               if (seekLBA > seek_start_v) diffLBA <= seekLBA - seek_start_v; else diffLBA <= seek_start_v - seekLBA;
             end
             readOnDisk <= 1'b1;
             if (seekOnDiskCmd) begin
@@ -1972,10 +2025,11 @@ module cd_top (
 
             addSeekTime <= 1'b1;
 
-            // seek from the head position (physicalLBA, one track back after a Pause), as DuckStation
-            seekSpt_v = 5'(getSectorsPerTrack(int'(physicalLBA)));
+            // seek from the head position (one track back after a Pause, moving with the disc while
+            // idle; the target of a running seek), as DuckStation
+            seekSpt_v = sptOfLBA(seekStartLBA);
             if (diffLBA <= 19'(seekSpt_v)) begin
-               if (readLBA > physicalLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
+               if (readLBA > seekStartLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
                else                      seekTimeMul <= (diffLBA >= 19'(seekSpt_v - 5'd1)) ? 8'd0 : 8'(19'(seekSpt_v) - diffLBA - 19'd1);
             end
             // todo: research more accurate values
@@ -2128,6 +2182,7 @@ module cd_top (
             internalStatus[1]     <= 1'b0;   //motor off
             currentLBA            <= '0;
             physicalLBA           <= '0;
+            headLBA               <= '0;
          end
 
          if (drive_stop) begin
@@ -2135,10 +2190,13 @@ module cd_top (
             if (driveState == DRIVE_READING && !isAudio) begin
                // phy_spt is owned by the physical position FSM, not set here
                phy_spt_v = 5'(getSectorsPerTrack(int'(currentLBA)));
-               if (currentLBA >= 19'(phy_spt_v))
+               if (currentLBA >= 19'(phy_spt_v)) begin
                   physicalLBA <= currentLBA - 19'(phy_spt_v);
-               else
+                  headLBA     <= currentLBA - 19'(phy_spt_v);
+               end else begin
                   physicalLBA <= '0;
+                  headLBA     <= '0;
+               end
             end
 
             driveState          <= DRIVE_IDLE;
