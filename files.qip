@@ -118,6 +118,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/axi4_retime256.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/axi4_upconv256.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/axi4_wb_tap.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/debug_mux.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/psf_extbus.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/iomux.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/mem_arb.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/mem_remap.v

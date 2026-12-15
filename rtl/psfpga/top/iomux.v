@@ -88,6 +88,7 @@ module iomux
     ,output [ 31:0]  mc_spu_delay_o          // 1F801014
     ,output [ 31:0]  mc_cdrom_delay_o        // 1F801018
     ,output [ 31:0]  mc_com_delay_o          // 1F801020
+    ,input           cpu_ram_access_i        // CPU data access to main RAM taken (external bus timing)
     ,output [ 31:0]  outport_joy_addr_o
     ,output [ 31:0]  outport_joy_data_wr_o
     ,output          outport_joy_stb_o
@@ -364,16 +365,27 @@ wire invalid_addr_w = ~(addr_mc1_w | addr_joy_w | addr_sio_w | addr_mc2_w | addr
 //-----------------------------------------------------------------
 // State machine
 //-----------------------------------------------------------------
-localparam STATE_W          = 2;
-localparam STATE_IDLE       = 2'd0;
-localparam STATE_ACCESS     = 2'd1;
-localparam STATE_RESP       = 2'd2;
-localparam STATE_ERR        = 2'd3;
+localparam STATE_W          = 3;
+localparam STATE_IDLE       = 3'd0;
+localparam STATE_ACCESS     = 3'd1;
+localparam STATE_RESP       = 3'd2;
+localparam STATE_ERR        = 3'd3;
+localparam STATE_EXT        = 3'd4;     // external bus access running (psf_extbus)
 
 reg [STATE_W-1:0] state_q;
 reg [STATE_W-1:0] next_state_r;
 
 reg               output_stall_r;
+
+// External bus (CD-ROM, SPU, EXP2 1F802xxx): timed by psf_extbus from the memory control
+// registers, as the PS1 / PSX_MiSTer memorymux. The device is accessed at once as before; a write
+// is taken when the external bus takes it, a read answers when its bus time is over.
+wire addr_ext_w   = addr_cdrom_w | addr_spu_w | addr_atcons_w | addr_exp2_w | addr_uart_w;
+reg  ext_q;
+wire ext_rd_done_w, ext_wr_free_w, ext_idle_w;
+reg  ext_rd_d1_q, ext_rd_d2_q;
+reg  ext_have_q;
+reg  [31:0] ext_rdata_q;
 
 // Bus model (PSX_MiSTer memorymux): an internal I/O write occupies the bus
 // for one cycle (it is posted: acknowledged as soon as the device takes the
@@ -381,8 +393,13 @@ reg               output_stall_r;
 // The next access is accepted in the same cycle that the current one
 // completes, so back-to-back accesses do not pay an extra IDLE cycle.
 wire access_done_w = (state_q == STATE_ACCESS) && ~output_stall_r;
-wire wr_done_w     = access_done_w && we_q;
-wire rd_done_w     = (state_q == STATE_RESP);
+reg  ext_wfree_q;                    // the external bus has taken the write (device may still stall)
+wire ext_wr_ack_w  = ext_q && we_q && (ext_wr_free_w || ext_wfree_q) &&
+                     (access_done_w || (state_q == STATE_EXT));
+reg  ext_rd_ready_q;                 // bus time over (the device may answer later when it stalled)
+wire ext_rd_ack_w  = (state_q == STATE_EXT) && !we_q && ext_have_q && (ext_rd_d2_q || ext_rd_ready_q);
+wire wr_done_w     = (access_done_w && we_q && !ext_q) || ext_wr_ack_w;
+wire rd_done_w     = (state_q == STATE_RESP) || ext_rd_ack_w;
 wire accept_w      = inport_cyc_i && inport_stb_i && ~inport_stall_o;
 
 always @ *
@@ -393,7 +410,13 @@ begin
     STATE_ACCESS:
     begin
           if (~output_stall_r)
-              next_state_r = we_q ? STATE_IDLE : STATE_RESP;
+              next_state_r = ext_q ? ((we_q && (ext_wr_free_w || ext_wfree_q)) ? STATE_IDLE : STATE_EXT) :
+                             (we_q ? STATE_IDLE : STATE_RESP);
+    end
+    STATE_EXT:
+    begin
+          if (ext_wr_ack_w || ext_rd_ack_w)
+              next_state_r = STATE_IDLE;
     end
     STATE_ERR, STATE_RESP:
     begin
@@ -415,6 +438,8 @@ else
     state_q <= next_state_r;
 
 assign inport_stall_o = !((state_q == STATE_IDLE) || wr_done_w || rd_done_w);
+
+
 
 //-----------------------------------------------------------------
 // Address / Data 
@@ -815,9 +840,70 @@ begin
     endcase    
 end
 
-assign inport_ack_o     = wr_done_w || ((state_q == STATE_RESP) & ~we_q & outport_ack_r);
-assign inport_data_rd_o = outport_data_r;
+assign inport_ack_o     = wr_done_w || ((state_q == STATE_RESP) & ~we_q & outport_ack_r) || ext_rd_ack_w;
+assign inport_data_rd_o = ext_rd_ack_w ? ext_rdata_q : outport_data_r;
 assign inport_err_o     = (state_q == STATE_ERR);
 
+
+//-----------------------------------------------------------------
+// External bus timing
+//-----------------------------------------------------------------
+always @ (posedge clk_i )
+if (rst_i)
+begin
+    ext_q       <= 1'b0;
+    ext_rd_d1_q <= 1'b0;
+    ext_rd_d2_q <= 1'b0;
+    ext_have_q  <= 1'b0;
+    ext_rdata_q <= 32'd0;
+    ext_wfree_q <= 1'b0;
+    ext_rd_ready_q <= 1'b0;
+end
+else
+begin
+    if (accept_w)
+        ext_rd_ready_q <= 1'b0;
+    else if (ext_rd_d2_q)
+        ext_rd_ready_q <= 1'b1;
+    if (accept_w)
+        ext_wfree_q <= 1'b0;
+    else if (ext_wr_free_w)
+        ext_wfree_q <= 1'b1;
+    if (~inport_stall_o)
+        ext_q <= addr_ext_w & inport_stb_i;
+    // read data: the device answers one clock after its strobe; kept until the bus time is over.
+    // The CPU gets it 2 clocks after the memorymux ext_done (as the internal read: done + 2).
+    ext_rd_d1_q <= ext_rd_done_w;
+    ext_rd_d2_q <= ext_rd_d1_q;
+    if (accept_w)
+        ext_have_q <= 1'b0;
+    else if (state_q == STATE_EXT && !we_q && !ext_have_q && outport_ack_r)
+    begin
+        ext_have_q  <= 1'b1;
+        ext_rdata_q <= outport_data_r;
+    end
+end
+
+wire ext_start_w = accept_w && addr_ext_w && !invalid_addr_w;
+wire [13:0] ext_ctrl_w = addr_spu_w   ? mc_q[5][13:0] :
+                         addr_cdrom_w ? mc_q[6][13:0] :
+                                        mc_q[7][13:0];
+
+psf_extbus
+u_extbus
+(
+     .clk_i(clk_i)
+    ,.rst_i(rst_i)
+    ,.start_i(ext_start_w)
+    ,.start_rd_i(!inport_we_i)
+    ,.start_sel_i(inport_sel_i)
+    ,.memctrl_i(ext_ctrl_w)
+    ,.com_delay_i(mc_q[8][15:0])
+    ,.ram_access_i(cpu_ram_access_i)
+    ,.int_access_i(accept_w && !addr_ext_w)
+    ,.rd_done_o(ext_rd_done_w)
+    ,.wr_free_o(ext_wr_free_w)
+    ,.idle_o(ext_idle_w)
+);
 
 endmodule

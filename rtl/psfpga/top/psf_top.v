@@ -1190,6 +1190,7 @@ u_iomux
     ,.mc_spu_delay_o(mc_spu_delay_w)
     ,.mc_cdrom_delay_o(mc_cdrom_delay_w)
     ,.mc_com_delay_o(mc_com_delay_w)
+    ,.cpu_ram_access_i((cpu_d_mem_arvalid_w & cpu_d_mem_arready_w) | (cpu_d_mem_awvalid_w & cpu_d_mem_awready_w))
     ,.outport_joy_addr_o(wb_joy_addr_w)
     ,.outport_joy_data_wr_o(wb_joy_data_wr_w)
     ,.outport_joy_stb_o(wb_joy_stb_w)

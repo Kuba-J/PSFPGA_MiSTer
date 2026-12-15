@@ -16,8 +16,11 @@
 //   * SDRAM: x16, CAS 2, burst length 1, same pin handling / read sampling as sdram_spu.sv.
 //            Address: w = byte address >> 1,
 //            column = w[8:0], bank = w[10:9], row = w[19:11].
-//   * row close: explicit PRECHARGE (no auto precharge), not before ACTIVE + 5 clocks
-//            (tRAS 42 ns) and WRITE + 2 (tWR); next ACTIVE 3 clocks later (tRP).
+//   * rows   : one open row per bank; an access to the open row of its bank goes straight to
+//            READ / WRITE (no ACTIVE, no PRECHARGE). A different row in that bank: PRECHARGE of the
+//            bank, then ACTIVE. Before a refresh / the RAM clear: PRECHARGE ALL. A PRECHARGE is never
+//            before ACTIVE + 5 clocks (tRAS 42 ns) and WRITE + 2 (tWR); next ACTIVE 3 clocks later
+//            (tRP). Rows are closed at least every refresh interval (tRAS max).
 //   * refresh: 8192 per 64 ms, between transactions; an owed refresh has priority over the
 //            next request (PSX_MiSTer sdram.sv), so the refresh rate holds under continuous traffic.
 //   * clocks: AXI side clk1x, SDRAM side clk3x (same PLL). Request = toggle per slot, used by clk3x
@@ -286,8 +289,14 @@ reg [14:0] init_cnt  = 0;
 reg  [9:0] ref_timer = 0;
 reg  [3:0] ref_owed  = 0;
 reg  [3:0] busy      = 0;
-localparam P_IDLE = 3'd0, P_RCD = 3'd1, P_RD = 3'd2, P_RDTAIL = 3'd3, P_WR = 3'd4, P_WRTAIL = 3'd5;
+localparam P_IDLE = 3'd0, P_RCD = 3'd1, P_RD = 3'd2, P_RDTAIL = 3'd3, P_WR = 3'd4;
 reg  [3:0] ras = 0;              // clocks since ACTIVE (tRAS)
+// Open rows (one per bank). A row stays open after an access; the next access to the same row
+// goes straight to READ / WRITE. A row is closed (PRECHARGE) only when its bank is needed for
+// another row, and all rows before a refresh / the RAM clear.
+reg  [3:0] bk_open = 4'd0;
+reg  [8:0] bk_row [0:3];
+reg  [3:0] bk_ras [0:3];         // clocks since ACTIVE per bank (tRAS)
 reg  [1:0] wrc = 0;              // clocks since the last WRITE (tWR)
 reg        pre_done;
 reg  [2:0] phase     = P_IDLE;
@@ -295,15 +304,33 @@ reg  [5:0] col;                 // halfword index 0..31
 reg  [5:0] ncol;                // halfwords to write (write) / to read (read)
 reg  [5:0] rd_n;                // halfwords to read
 reg        tdone = 0;
+// Single word write: the word is copied to wl_* when the SDRAM side takes the request and the slot
+// is handed back at once (the AXI side may refill it while the halves are written from the copy).
+reg [31:0] wl_d;
+reg  [3:0] wl_s;
+reg        wl_use = 0;
+reg [19:0] wl_a;
 
-wire [19:0] wadr = {s_addr[cur][20:2], 1'b0};    // word aligned (byte / halfword accesses: whole word, lanes by wstrb / the reader)
+wire [19:0] wadr = wl_use ? wl_a : {s_addr[cur][20:2], 1'b0};    // word aligned (byte / halfword accesses: whole word, lanes by wstrb / the reader)
 wire [19:0] nadr = {s_addr[rp][20:2], 1'b0};
 // Metadata is stable from publication of req_t until ack and slot reuse.
 wire [5:0] write_hwcount = s_hwcount[rp];
+wire [1:0] nbank    = nadr[10:9];
+wire       n_single = s_wr[rp] && (s_n[rp] == 4'd0);   // single word write
+wire [1:0]  n_hstb0 = wstb[{rp, 4'd0}][1:0];          // first halfword of the next request
+wire [15:0] n_hnew0 = wbuf[{rp, 4'd0}][15:0];
+wire [8:0] nrow     = nadr[19:11];
+wire       req_pend = (t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]));
+wire       clear_want = sd_en && (clear_req_sync[2] != clear_ack) && (t_s2 == seen) && (ack_r == seen) &&
+                        !(sample && (req_t != seen));
+wire       all_ras_ok = (!bk_open[0] || bk_ras[0] >= 4'd4) && (!bk_open[1] || bk_ras[1] >= 4'd4) &&
+                        (!bk_open[2] || bk_ras[2] >= 4'd4) && (!bk_open[3] || bk_ras[3] >= 4'd4);
 
 wire [3:0] beat_c = col[4:1];
-wire [1:0] hstb   = col[0] ? wstb[{cur, beat_c}][3:2] : wstb[{cur, beat_c}][1:0];
-wire [15:0] hnew  = col[0] ? wbuf[{cur, beat_c}][31:16] : wbuf[{cur, beat_c}][15:0];
+wire [3:0]  cstb   = wl_use ? wl_s : wstb[{cur, beat_c}];
+wire [31:0] cdat   = wl_use ? wl_d : wbuf[{cur, beat_c}];
+wire [1:0]  hstb   = col[0] ? cstb[3:2] : cstb[1:0];
+wire [15:0] hnew   = col[0] ? cdat[31:16] : cdat[15:0];
 
 always @(posedge clk3x) begin
 	command <= CMD_NOP;
@@ -316,6 +343,7 @@ always @(posedge clk3x) begin
 
 	if (busy != 0) busy <= busy - 1'd1;
 	if (ras != 4'hF) ras <= ras + 1'd1;
+	for (int b = 0; b < 4; b++) if (bk_ras[b] != 4'hF) bk_ras[b] <= bk_ras[b] + 1'd1;
 	if (wrc != 2'd3) wrc <= wrc + 1'd1;
 
 	// read capture (dq_reg = pins sampled 3 clocks after READ, as sdram_spu.sv); word and word count
@@ -395,46 +423,96 @@ always @(posedge clk3x) begin
 		endcase
 	end else begin
 		case (phase)
-			P_IDLE: if (busy == 0 && !tdone) begin
-				if (ref_owed != 0) begin
+			P_IDLE: if (busy == 0) begin                 // the done toggle of the last transaction may still be pending
+				if ((ref_owed != 0 || clear_want) && bk_open != 4'd0) begin
+					// refresh / RAM clear need all banks closed: PRECHARGE ALL after tRAS and tWR
+					if (all_ras_ok && wrc >= 2'd1) begin
+						command  <= CMD_PRECHARGE;
+						SDRAM_A  <= 13'h0400;           // A10 = 1: all banks
+						bk_open  <= 4'd0;
+						busy     <= 4'd2;               // tRP
+					end
+				end else if (ref_owed != 0) begin
 					command  <= CMD_REFRESH;
 					busy     <= 4'd7;
 					ref_owed <= ref_owed - 1'd1;
-				end else if (sd_en && (clear_req_sync[2] != clear_ack) &&
-				             (t_s2 == seen) && (ack_r == seen) &&
-				             !(sample && (req_t != seen))) begin
+				end else if (clear_want) begin
 					clear_addr <= 20'd0;
 					clear_wr_wait <= 2'd0;
 					clear_phase <= C_IDLE;
 					clear_active <= 1'b1;
-				end else if ((t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]))) begin
-					seen[rp] <= ~seen[rp];
-					cur      <= rp;
-					rp       <= ~rp;
-					op_wr    <= s_wr[rp];
-					col      <= 6'd0;
-					ncol     <= s_wr[rp] ? write_hwcount : ({1'b0, s_n[rp], 1'b1} + 6'd1);
-					rd_n     <= {1'b0, s_n[rp], 1'b1} + 6'd1;
-					// tag + count restart on every transaction (also writes: a slot is reused with the
-					// same toggle value two transactions later)
-					rtag_r   <= {rp, ~seen[rp]};
-					rcount_r <= 5'd0;
-					cap      <= 6'd0;
-					if (s_wr[rp] && (write_hwcount == 6'd0)) tdone <= 1'b1;        // nothing to write
-					else begin
-						command  <= CMD_ACTIVE;
-						SDRAM_BA <= nadr[10:9];
-						SDRAM_A  <= {4'd0, nadr[19:11]};
-						ras      <= 4'd0;
-						pre_done <= 1'b0;
-						phase    <= P_RCD;
+				end else if (req_pend) begin
+					if (s_wr[rp] && (write_hwcount == 6'd0)) begin
+						// nothing to write
+						seen[rp] <= ~seen[rp];
+						cur      <= rp;
+						rp       <= ~rp;
+						op_wr    <= 1'b1;
+						rtag_r   <= {rp, ~seen[rp]};
+						rcount_r <= 5'd0;
+						cap      <= 6'd0;
+						tdone    <= 1'b1;
+					end else if (bk_open[nbank] && bk_row[nbank] != nrow) begin
+						// other row open in this bank: close it first (tRAS, tWR), the request waits
+						if (bk_ras[nbank] >= 4'd4 && wrc >= 2'd1) begin
+							command  <= CMD_PRECHARGE;
+							SDRAM_BA <= nbank;
+							SDRAM_A  <= 13'h0000;       // A10 = 0: this bank only
+							bk_open[nbank] <= 1'b0;
+							busy     <= 4'd2;           // tRP
+						end
+					end else begin
+						seen[rp] <= ~seen[rp];
+						cur      <= rp;
+						rp       <= ~rp;
+						op_wr    <= s_wr[rp];
+						col      <= 6'd0;
+						ncol     <= s_wr[rp] ? write_hwcount : ({1'b0, s_n[rp], 1'b1} + 6'd1);
+						rd_n     <= {1'b0, s_n[rp], 1'b1} + 6'd1;
+						// tag + count restart on every transaction (also writes: a slot is reused with the
+						// same toggle value two transactions later)
+						rtag_r   <= {rp, ~seen[rp]};
+						rcount_r <= 5'd0;
+						cap      <= 6'd0;
+						wl_use   <= n_single;
+						if (n_single) begin
+							wl_d      <= wbuf[{rp, 4'd0}];
+							wl_a      <= nadr;
+							wl_s      <= wstb[{rp, 4'd0}];
+							ack_r[rp] <= ~ack_r[rp];      // slot free now, no done toggle at the end
+						end
+						if (bk_open[nbank]) begin
+							// row already open: the first column command goes out now
+							SDRAM_BA <= nbank;
+							col      <= 6'd1;
+							if (s_wr[rp]) begin
+								SDRAM_A  <= {~n_hstb0[1], ~n_hstb0[0], 2'b00, nadr[8:0]};
+								command  <= CMD_WRITE;
+								dq_out   <= n_hnew0;
+								dq_oe    <= sd_en;
+								wrc      <= 2'd0;
+								if (write_hwcount != 6'd1) phase <= P_WR;    // single word: already handed back
+							end else begin
+								SDRAM_A    <= {4'b0000, nadr[8:0]};
+								command    <= CMD_READ;
+								rd_pipe[0] <= 1'b1;
+								phase      <= P_RD;          // a read is at least 2 halfwords
+							end
+						end else begin
+							command  <= CMD_ACTIVE;
+							SDRAM_BA <= nbank;
+							SDRAM_A  <= {4'd0, nrow};
+							bk_open[nbank] <= 1'b1;
+							bk_row[nbank]  <= nrow;
+							bk_ras[nbank]  <= 4'd0;
+							phase    <= P_RCD;
+						end
 					end
 				end
 			end
 			P_RCD: phase <= op_wr ? P_WR : P_RD;     // column command 2 clocks after ACTIVE (tRCD)
 			P_RD: begin
-				// READs on consecutive clocks, no auto precharge (the row is closed by an explicit
-				// PRECHARGE once tRAS is met, see P_RDTAIL)
+				// READs on consecutive clocks, no auto precharge (the row stays open)
 				SDRAM_BA   <= wadr[10:9];
 				SDRAM_A    <= {2'b00, 1'b0, 1'b0, wadr[8:0] + {3'd0, col}};
 				command    <= CMD_READ;
@@ -443,38 +521,24 @@ always @(posedge clk3x) begin
 				if (col == rd_n - 1'd1) phase <= P_RDTAIL;
 			end
 			P_RDTAIL: begin
-				if (!pre_done && ras >= 4'd4) begin
-					command  <= CMD_PRECHARGE;
-					SDRAM_BA <= wadr[10:9];
-					SDRAM_A  <= 13'h0000;               // A10 = 0: this bank only
-					pre_done <= 1'b1;
-					busy     <= 4'd2;                   // tRP: next ACTIVE 3 clocks after PRECHARGE
-				end
-				if ((pre_done || (ras >= 4'd4)) && cap == rd_n) begin
+				// the row stays open
+				if (cap == rd_n) begin
 					phase <= P_IDLE;
 					tdone <= 1'b1;
 				end
 			end
 			P_WR: begin
 				SDRAM_BA <= wadr[10:9];
-				// byte mask on A[12:11] (= DQMH/DQML), no auto precharge (P_WRTAIL)
+				// byte mask on A[12:11] (= DQMH/DQML), no auto precharge (the row stays open)
 				SDRAM_A  <= {~hstb[1], ~hstb[0], 1'b0, 1'b0, wadr[8:0] + {3'd0, col}};
 				command  <= CMD_WRITE;
 				dq_out   <= hnew;
 				dq_oe    <= sd_en;
 				wrc      <= 2'd0;
 				col      <= col + 1'd1;
-				if (col == ncol - 1'd1) phase <= P_WRTAIL;
-			end
-			P_WRTAIL: begin
-				// PRECHARGE after tRAS (ACTIVE + 5) and tWR (last WRITE + 2)
-				if (ras >= 4'd4 && wrc >= 2'd1) begin
-					command  <= CMD_PRECHARGE;
-					SDRAM_BA <= wadr[10:9];
-					SDRAM_A  <= 13'h0000;
-					busy     <= 4'd2;
-					phase    <= P_IDLE;
-					tdone    <= 1'b1;
+				if (col == ncol - 1'd1) begin
+					phase <= P_IDLE;               // the row stays open
+					if (!wl_use) tdone <= 1'b1;
 				end
 			end
 			default: phase <= P_IDLE;
