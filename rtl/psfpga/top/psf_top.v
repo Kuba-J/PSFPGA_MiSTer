@@ -437,6 +437,12 @@ wire           cd3_rd_w;
 wire           cpu_paused_w;
 wire           dma_ram_wr_busy_w;
 wire           cpu_i_arvalid_arb_w;
+wire           cpu_i_rready_arb_w;
+wire           cpu_i_rvalid_arb_w;
+wire  [ 31:0]  cpu_i_rdata_arb_w;
+wire  [  1:0]  cpu_i_rresp_arb_w;
+wire  [  3:0]  cpu_i_rid_arb_w;
+wire           cpu_i_rlast_arb_w;
 wire           cpu_i_arready_arb_w;
 wire  [ 31:0]  mc_spu_delay_w;
 wire  [ 31:0]  mc_cdrom_delay_w;
@@ -706,6 +712,87 @@ else if (cpu_i_arvalid_arb_w)
     cpu_i_ar_presented_q <= 1'b1;
 
 
+//-----------------------------------------------------------------
+// BIOS ROM fetch time. The PS1 runs its BIOS straight from the 8 bit BIOS ROM: PSX_MiSTer
+// (memorymux.vhd) gives every instruction fetch from the BIOS (1FC00000-1FC7FFFF) 25 wait cycles
+// after the memory answered (26 when the previous access was not a BIOS fetch); a cached BIOS
+// fetch fills only the fetched word, so every instruction is a fetch. Here the BIOS comes from DDR3
+// through the L2 cache in a few cycles, so BIOS code and every BIOS time-out loop ran several times
+// faster than on the console.
+// An I-cache read of the BIOS is answered word by word no earlier than that: first word BIOS_FETCH
+// (+1 when the BIOS page was not open) after the request, every further word BIOS_FETCH later. The
+// words wait in a small buffer (I-cache refill at most 4 words). Other reads pass unchanged.
+// BIOS_FETCH = 25 wait cycles + 5 (memory answer and hand-over, as a main RAM read).
+//-----------------------------------------------------------------
+localparam [5:0] BIOS_FETCH = 6'd30;
+
+wire        bf_ar_hs_w   = cpu_i_arvalid_arb_w & cpu_i_arready_arb_w;
+wire        bf_ar_bios_w = (cpu_i_araddr_w[28:19] == 10'h3F8);
+wire        bf_other_w   = (cpu_d_arvalid_w & cpu_d_arready_w) | (cpu_d_awvalid_w & cpu_d_awready_w);
+reg         bf_bios_q;                  // current I-cache read is a BIOS read
+reg         bf_page_q;                  // last access was a BIOS fetch
+reg  [5:0]  bf_cnt_q;                   // cycles until the next word may go out
+reg  [37:0] bf_buf_q  [0:3];            // {rresp, rid, rdata}
+reg         bf_last_q [0:3];
+reg  [1:0]  bf_wp_q, bf_rp_q;
+reg  [2:0]  bf_n_q;
+wire        bf_ok_w   = (bf_cnt_q == 6'd0) && (bf_n_q != 3'd0);
+wire        bf_pop_w  = bf_bios_q && bf_ok_w && cpu_i_rready_w;
+wire        bf_push_w = bf_bios_q && cpu_i_rvalid_arb_w;
+wire [37:0] bf_head_w = bf_buf_q[bf_rp_q];
+
+assign cpu_i_rready_arb_w = bf_bios_q ? 1'b1 : cpu_i_rready_w;
+assign cpu_i_rvalid_w     = bf_bios_q ? bf_ok_w           : cpu_i_rvalid_arb_w;
+assign cpu_i_rdata_w      = bf_bios_q ? bf_head_w[31:0]   : cpu_i_rdata_arb_w;
+assign cpu_i_rid_w        = bf_bios_q ? bf_head_w[35:32]  : cpu_i_rid_arb_w;
+assign cpu_i_rresp_w      = bf_bios_q ? bf_head_w[37:36]  : cpu_i_rresp_arb_w;
+assign cpu_i_rlast_w      = bf_bios_q ? bf_last_q[bf_rp_q] : cpu_i_rlast_arb_w;
+
+always @ (posedge clk_i )
+if (rst_i)
+begin
+    bf_bios_q <= 1'b0;
+    bf_page_q <= 1'b0;
+    bf_cnt_q  <= 6'd0;
+    bf_wp_q   <= 2'd0;
+    bf_rp_q   <= 2'd0;
+    bf_n_q    <= 3'd0;
+end
+else if (bf_ar_hs_w)
+begin
+    bf_bios_q <= bf_ar_bios_w;
+    bf_page_q <= bf_ar_bios_w;
+    bf_cnt_q  <= bf_ar_bios_w ? (bf_page_q ? BIOS_FETCH : BIOS_FETCH + 6'd1) : 6'd0;
+    bf_wp_q   <= 2'd0;
+    bf_rp_q   <= 2'd0;
+    bf_n_q    <= 3'd0;
+end
+else
+begin
+    if (bf_other_w)
+        bf_page_q <= 1'b0;
+
+    if (bf_cnt_q != 6'd0)
+        bf_cnt_q <= bf_cnt_q - 6'd1;
+    else if (bf_pop_w)
+        bf_cnt_q <= BIOS_FETCH;         // next word: next fetch, BIOS page open
+
+    if (bf_push_w)
+    begin
+        bf_buf_q[bf_wp_q]  <= {cpu_i_rresp_arb_w, cpu_i_rid_arb_w, cpu_i_rdata_arb_w};
+        bf_last_q[bf_wp_q] <= cpu_i_rlast_arb_w;
+        bf_wp_q            <= bf_wp_q + 2'd1;
+    end
+    if (bf_pop_w)
+    begin
+        bf_rp_q <= bf_rp_q + 2'd1;
+        if (bf_last_q[bf_rp_q])
+            bf_bios_q <= 1'b0;          // read done
+    end
+    bf_n_q <= bf_n_q + (bf_push_w ? 3'd1 : 3'd0) - (bf_pop_w ? 3'd1 : 3'd0);
+end
+
+
 mem_arb
 u_mem_arb
 (
@@ -747,7 +834,7 @@ u_mem_arb
     ,.inport1_arlen_i(cpu_i_arlen_w)
     ,.inport1_arburst_i(cpu_i_arburst_w)
     ,.inport1_arsize_i(cpu_i_arsize_w)
-    ,.inport1_rready_i(cpu_i_rready_w)
+    ,.inport1_rready_i(cpu_i_rready_arb_w)
     ,.inport2_awvalid_i(cpu_d_mem_awvalid_w)
     ,.inport2_awaddr_i(cpu_d_mem_awaddr_w)
     ,.inport2_awid_i(cpu_d_mem_awid_w)
@@ -814,11 +901,11 @@ u_mem_arb
     ,.inport1_bresp_o(cpu_i_bresp_w)
     ,.inport1_bid_o(cpu_i_bid_w)
     ,.inport1_arready_o(cpu_i_arready_arb_w)
-    ,.inport1_rvalid_o(cpu_i_rvalid_w)
-    ,.inport1_rdata_o(cpu_i_rdata_w)
-    ,.inport1_rresp_o(cpu_i_rresp_w)
-    ,.inport1_rid_o(cpu_i_rid_w)
-    ,.inport1_rlast_o(cpu_i_rlast_w)
+    ,.inport1_rvalid_o(cpu_i_rvalid_arb_w)
+    ,.inport1_rdata_o(cpu_i_rdata_arb_w)
+    ,.inport1_rresp_o(cpu_i_rresp_arb_w)
+    ,.inport1_rid_o(cpu_i_rid_arb_w)
+    ,.inport1_rlast_o(cpu_i_rlast_arb_w)
     ,.inport2_awready_o(cpu_d_mem_awready_w)
     ,.inport2_wready_o(cpu_d_mem_wready_w)
     ,.inport2_bvalid_o(cpu_d_mem_bvalid_w)

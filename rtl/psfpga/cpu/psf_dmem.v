@@ -263,9 +263,13 @@ localparam [3:0] RAM_RD_MIN = 4'd3;
 localparam [3:0] IO_RD_MIN = 4'd5;
 wire      rd_is_ram_w = req_w[69];
 wire      rd_is_io_w  = (req_w[28:12] == 17'h1F801);
+// BIOS ROM data read (1FC00000-1FC7FFFF): the console reads the 8 bit BIOS ROM; PSX_MiSTer waits
+// 1 / 9 / 25 cycles for an 8 / 16 / 32 bit read after the memory answered (+5 as a RAM read).
+wire      rd_is_bios_w = (req_w[28:19] == 10'h3F8);
+wire [5:0] bios_rd_min_w = req_size_w[0] ? 6'd6 : req_size_w[1] ? 6'd14 : 6'd30;
 reg       rd_ram_pend_q;
-reg [3:0] rd_lat_q;
-reg [3:0] rd_min_q;
+reg [5:0] rd_lat_q;
+reg [5:0] rd_min_q;
 reg       rd_held_q;
 reg [31:0] rd_held_data_q;
 reg       rd_held_err_q;
@@ -276,8 +280,8 @@ always @ (posedge clk_i )
 if (rst_i)
 begin
     rd_ram_pend_q <= 1'b0;
-    rd_lat_q      <= 4'd0;
-    rd_min_q      <= 4'd0;
+    rd_lat_q      <= 6'd0;
+    rd_min_q      <= 6'd0;
     rd_held_q     <= 1'b0;
 end
 else
@@ -285,11 +289,11 @@ begin
     if (read_complete_w && (rd_is_ram_w || rd_is_io_w))
     begin
         rd_ram_pend_q <= 1'b1;
-        rd_lat_q      <= 4'd1;
-        rd_min_q      <= rd_is_io_w ? IO_RD_MIN : RAM_RD_MIN;
+        rd_lat_q      <= 6'd1;
+        rd_min_q      <= rd_is_io_w ? {2'd0, IO_RD_MIN} : rd_is_bios_w ? bios_rd_min_w : {2'd0, RAM_RD_MIN};
     end
     else if (rd_ram_pend_q && !rd_lat_ok_w)
-        rd_lat_q <= rd_lat_q + 4'd1;
+        rd_lat_q <= rd_lat_q + 6'd1;
 
     if (axi_rvalid_i && !rd_lat_ok_w)
     begin
