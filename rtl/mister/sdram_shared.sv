@@ -101,8 +101,10 @@ reg        wp = 1'b0;          // slot for the next request
 (* ramstyle = "logic" *) reg [20:0] s_addr [0:1];
 (* ramstyle = "logic" *) reg  [3:0] s_n    [0:1];       // beats - 1
 (* ramstyle = "logic" *) reg        s_wr   [0:1];
-(* ramstyle = "logic" *) reg [31:0] wbuf   [0:31];      // {slot, beat}
-(* ramstyle = "logic" *) reg  [3:0] wstb   [0:31];
+// Buffer sizes follow the masters of main RAM: writes at most 4 beats (DMA bridge, CPU data: 1),
+// reads at most 8 beats (DMA: 8, I-cache refill: 4, CPU data: 1). Larger bursts are not supported.
+(* ramstyle = "logic" *) reg [31:0] wbuf   [0:7];       // {slot, beat[1:0]}
+(* ramstyle = "logic" *) reg  [3:0] wstb   [0:7];
 reg  [3:0] widx;
 // Write metadata travels with the existing slot payload/toggle. Zero means
 // no byte enabled; 1..32 is the number of halfwords through the last enabled one.
@@ -159,8 +161,8 @@ always @(posedge clk_axi) begin
 					    ((|axi_wstrb_i[3:2]) ? 6'd2 : (|axi_wstrb_i[1:0]) ? 6'd1 : 6'd0) : 6'd0;
 					axi_bid_o  <= axi_awid_i;
 					if (axi_wvalid_i) begin
-						wbuf[{wp, 4'd0}] <= axi_wdata_i;
-						wstb[{wp, 4'd0}] <= axi_wstrb_i;
+						wbuf[{wp, 2'd0}] <= axi_wdata_i;
+						wstb[{wp, 2'd0}] <= axi_wstrb_i;
 					end
 					if (axi_wvalid_i && axi_wlast_i) begin        // single beat write in one clock
 						req_t[wp]    <= ~req_t[wp];
@@ -184,8 +186,8 @@ always @(posedge clk_axi) begin
 				end
 			end
 			S_WDATA: if (axi_wvalid_i) begin
-				wbuf[{wp, widx}] <= axi_wdata_i;
-				wstb[{wp, widx}] <= axi_wstrb_i;
+				wbuf[{wp, widx[1:0]}] <= axi_wdata_i;
+				wstb[{wp, widx[1:0]}] <= axi_wstrb_i;
 				// Accepted beats are in order; an all-zero strobe leaves the last
 				// enabled halfword unchanged. Include the final beat before publishing.
 				if (|axi_wstrb_i[3:2]) s_hwcount[wp] <= {1'b0, widx, 1'b0} + 6'd2;
@@ -276,6 +278,7 @@ reg        init_done = 0;
 reg [14:0] init_cnt  = 0;
 reg  [9:0] ref_timer = 0;
 reg  [3:0] ref_owed  = 0;
+(* preserve *) reg ref_pending = 0;
 reg  [3:0] ref_busy  = 0;          // refresh running (tRFC): no ACTIVE in any bank
 reg  [2:0] sk        = 0;          // edges since the last SPU ACTIVE (saturates at 7)
 reg        sk_wr     = 0;          // that SPU access is a write
@@ -295,6 +298,7 @@ reg  [1:0] rq_wp = 0;               // clk3x
 reg  [1:0] rq_rp = 0;               // clk1x
 
 reg  [3:0] spu_busy = 0;            // clocks until the next SPU ACTIVE may be issued (bank 0)
+(* preserve *) reg spu_busy_zero = 1;
 reg        sop_rd = 0, sop_wr = 0;  // READ / WRITE still to be issued for the current SPU access
 reg  [2:0] sop_cd = 0;              // edges until that command (1 = this edge)
 reg [17:0] sop_adr;
@@ -308,7 +312,7 @@ reg        go_rd = 0, go_wr = 0;    // SPU ACTIVE on this edge
 reg [17:0] go_adr;
 reg [15:0] go_dat;
 
-wire       spu_free     = (spu_busy == 0) && !sop_rd && !sop_wr && (ref_busy == 0) && !go_rd && !go_wr;
+wire       spu_free     = spu_busy_zero && !sop_rd && !sop_wr && (ref_busy == 0) && !go_rd && !go_wr;
 wire       new_rd       = sample & spu_rd;
 wire       new_wr       = sample & spu_wr;
 wire       take_rd      = init_done && new_rd;          // the SPU schedule keeps bank 0 free (checked in simulation)
@@ -330,10 +334,10 @@ reg  [4:0] rcount_r = 0;
 reg  [1:0] rtag_r = 0;
 assign     rcount = rcount_r;
 assign     rtag   = rtag_r;
-(* ramstyle = "logic" *) reg [31:0] rbuf [0:15];
+(* ramstyle = "logic" *) reg [31:0] rbuf [0:7];
 // Retiming of the buffered (not bypassed) read path, as axi32_sdram.sv.
 reg [31:0] rword_hold;
-always @(negedge clk3x) rword_hold <= rbuf[ridx[3:0]];
+always @(negedge clk3x) rword_hold <= rbuf[ridx[2:0]];
 assign rword = rword_hold;
 reg        op_wr;
 reg  [5:0] cap;                 // halfwords captured
@@ -378,8 +382,8 @@ wire [19:0] nadr = {s_addr[rp][20:2], 1'b0};
 wire [5:0] write_hwcount = s_hwcount[rp];
 
 wire [3:0] beat_c = col[4:1];
-wire [3:0]  cstb   = wl_use ? wl_s : wstb[{cur, beat_c}];
-wire [31:0] cdat   = wl_use ? wl_d : wbuf[{cur, beat_c}];
+wire [3:0]  cstb   = wl_use ? wl_s : wstb[{cur, beat_c[1:0]}];
+wire [31:0] cdat   = wl_use ? wl_d : wbuf[{cur, beat_c[1:0]}];
 wire [1:0]  hstb   = col[0] ? cstb[3:2] : cstb[1:0];
 wire [15:0] hnew   = col[0] ? cdat[31:16] : cdat[15:0];
 wire        n_single = s_wr[rp] && (s_n[rp] == 4'd0);   // single word write
@@ -401,9 +405,9 @@ wire cpu_rd_ok  = cpu_cmd_ok && !(sp_near && sp_wr && (sp >= 4'd1 && sp <= 4'd4)
 wire cpu_wr_ok  = cpu_cmd_ok && !(sp_near && !sp_wr && (sp >= 4'd5 && sp <= 4'd8));
 wire cpu_act_ok = cpu_cmd_ok && !(spu_near && sk == 3'd1) && !go_rd && !go_wr && (busy == 0) && (ref_busy == 0);
 wire cpu_req    = (t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]));
-wire ref_hold   = (ref_owed != 0) && ref_window;          // refresh wanted: no new CPU transaction
+wire ref_hold   = ref_pending && ref_window;          // refresh wanted: no new CPU transaction
 wire start_refresh = init_done && ref_hold && (phase == P_IDLE) && !tdone && (busy == 0) && !cpu_open &&
-                     (spu_busy == 0) && !sop_rd && !sop_wr && (ref_busy == 0) && !spu_edge && !spu_near && (sp >= 4'd10) &&
+                     spu_busy_zero && !sop_rd && !sop_wr && (ref_busy == 0) && !spu_edge && !spu_near && (sp >= 4'd10) &&
                      !go_rd && !go_wr && !sample && wq_empty;
 
 always @(posedge clk3x) begin
@@ -416,13 +420,22 @@ always @(posedge clk3x) begin
 	if (ref_timer == 10'd780 || !init_done) ref_timer <= 0;
 	else ref_timer <= ref_timer + 1'd1;
 	case ({ref_timer == 10'd780, start_refresh})
-		2'b10: if (ref_owed != 4'hF) ref_owed <= ref_owed + 1'd1;
-		2'b01: ref_owed <= ref_owed - 1'd1;
+		2'b10: begin
+			if (ref_owed != 4'hF) ref_owed <= ref_owed + 1'd1;
+			ref_pending <= 1'b1;
+		end
+		2'b01: begin
+			ref_owed <= ref_owed - 1'd1;
+			ref_pending <= (ref_owed != 4'd1);
+		end
 		default: ;
 	endcase
 
 	if (busy != 0)     busy     <= busy - 1'd1;
-	if (spu_busy != 0) spu_busy <= spu_busy - 1'd1;
+	if (spu_busy != 0) begin
+		spu_busy <= spu_busy - 1'd1;
+		spu_busy_zero <= (spu_busy == 4'd1);
+	end
 	if (ref_busy != 0) ref_busy <= ref_busy - 1'd1;
 	if (sk != 3'd7)    sk       <= sk + 1'd1;
 	if (sp != 4'hF)    sp       <= sp + 1'd1;
@@ -442,7 +455,7 @@ always @(posedge clk3x) begin
 	if (rd_pipe[3]) begin
 		if (!cap[0]) lo_half <= dq_reg;
 		else begin
-			rbuf[cap[4:1]] <= {dq_reg, lo_half};
+			rbuf[cap[3:1]] <= {dq_reg, lo_half};
 			rcount_r       <= cap[5:1] + 1'd1;
 		end
 		cap <= cap + 1'd1;
@@ -526,6 +539,7 @@ always @(posedge clk3x) begin
 			// earliest (sampling edge S+9)
 			sop_cd   <= sample_d1 ? (go_rd ? 3'd3 : 3'd4) : (go_rd ? 3'd2 : 3'd3);
 			spu_busy <= sample_d1 ? 4'd7 : 4'd6;
+			spu_busy_zero <= 1'b0;
 			sk       <= 3'd1;
 			sk_wr    <= go_wr;
 		end
@@ -584,8 +598,8 @@ always @(posedge clk3x) begin
 					else begin
 						if (n_single) begin
 							wl_use    <= 1'b1;
-							wl_d      <= wbuf[{rp, 4'd0}];
-							wl_s      <= wstb[{rp, 4'd0}];
+							wl_d      <= wbuf[{rp, 2'd0}];
+							wl_s      <= wstb[{rp, 2'd0}];
 							ack_r[rp] <= ~ack_r[rp];          // slot free now, no done toggle at the end
 						end
 						if (n_hit) phase <= s_wr[rp] ? P_WR : P_RD;        // row open: column commands
@@ -731,4 +745,11 @@ sdramclk_ddr
 	.sset(1'b0)
 );
 
+`ifdef VERILATOR
+// the buffers are sized for writes up to 4 beats and reads up to 8 beats
+always @(posedge clk_axi) begin
+	if (axi_awvalid_i && axi_awready_o && axi_awlen_i > 8'd3) $fatal(1, "sdram_shared: write burst > 4 beats");
+	if (axi_arvalid_i && axi_arready_o && axi_arlen_i > 8'd7) $fatal(1, "sdram_shared: read burst > 8 beats");
+end
+`endif
 endmodule
