@@ -732,8 +732,11 @@ wire        bf_other_w   = (cpu_d_arvalid_w & cpu_d_arready_w) | (cpu_d_awvalid_
 reg         bf_bios_q;                  // current I-cache read is a BIOS read
 reg         bf_page_q;                  // last access was a BIOS fetch
 reg  [5:0]  bf_cnt_q;                   // cycles until the next word may go out
-reg  [37:0] bf_buf_q  [0:3];            // {rresp, rid, rdata}
-reg         bf_last_q [0:3];
+// Registers, not a RAM block (as the other small buffers of the core): the buffer is read
+// combinationally in the cycle after the write; an inferred MLAB / M10K could add a read register
+// or a different read-during-write behaviour that the simulation does not have.
+(* ramstyle = "logic" *) reg  [37:0] bf_buf_q  [0:3];   // {rresp, rid, rdata}
+(* ramstyle = "logic" *) reg         bf_last_q [0:3];
 reg  [1:0]  bf_wp_q, bf_rp_q;
 reg  [2:0]  bf_n_q;
 wire        bf_ok_w   = (bf_cnt_q == 6'd0) && (bf_n_q != 3'd0);
