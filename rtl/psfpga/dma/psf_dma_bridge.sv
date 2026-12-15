@@ -71,6 +71,9 @@ module psf_dma_bridge
     ,input           pio_p2m_valid_i
     ,input  [ 31:0]  pio_p2m_data_i
     ,input           cpu_paused_i           // CPU data bus held (axi4_wb_tap inhibit state)
+    ,input  [ 31:0]  mc_spu_delay_i         // memory control 1F801014 (SPU_DELAY)
+    ,input  [ 31:0]  mc_cdrom_delay_i       // memory control 1F801018 (CDROM_DELAY)
+    ,input  [ 31:0]  mc_com_delay_i         // memory control 1F801020 (COM_DELAY)
 
     ,output [ 31:0]  cfg_data_rd_o
     ,output          cfg_stall_o
@@ -78,6 +81,7 @@ module psf_dma_bridge
     ,output          cfg_err_o
     ,output          irq_o
     ,output          cpu_inhibit_o
+    ,output          ram_wr_busy_o          // DMA RAM writes not yet answered: CPU RAM accesses wait
     ,output          cd3_rd_o
     ,input  [  7:0]  cd3_data_i
     ,output          cd3_awvalid_o
@@ -229,12 +233,12 @@ psf_dma u_core
     ,.DMA_MDEC_readEna(mdec_rd_en_w)
     ,.DMA_MDEC_write(mdec_wr_data_w)
     ,.DMA_MDEC_read(mdec_rd_data_w)
-    ,.cd_memctrl(14'd0)
-    ,.com0_delay(4'd0)
+    ,.cd_memctrl(mc_cdrom_delay_i[13:0])
+    ,.com0_delay(mc_com_delay_i[3:0])
     ,.DMA_CD_readEna(cd_rd_en_w)
     ,.DMA_CD_read(cd3_data_i)
-    ,.spu_timing_on(1'b0)
-    ,.spu_timing_value(4'd0)
+    ,.spu_timing_on(mc_spu_delay_i[29])
+    ,.spu_timing_value(mc_spu_delay_i[27:24])
     ,.spu_dmaRequest(spu_req_w)
     ,.DMA_SPU_writeEna(spu_wr_en_w)
     ,.DMA_SPU_readEna(spu_rd_en_w)
@@ -597,21 +601,26 @@ reg [ 1:0] rq_n;
 reg        ar_pend_q;
 reg [ 9:0] infl_q;      // read words requested, not yet returned
 
-wire [3:0] rn_w   = {1'b0, rq_cnt[rq_rp]} + 4'd1;
-wire [9:0] need_w = infl_q + {6'd0, rn_w};
-reg        room_r;
-always @*
-begin
-    room_r = 1'b1;
+wire [3:0] rn_w     = {1'b0, rq_cnt[rq_rp]} + 4'd1;
+wire [3:0] rn_new_w = {1'b0, ram_cnt_w} + 4'd1;          // request psf_dma gives this clock
+
+// room in the device buffer for everything in flight plus a request of n words
+function automatic logic room_f(input logic [9:0] need);
+    room_f = 1'b1;
     if (st_todev_w)
     begin
-        if (st_ch_w == 3'd0) room_r = ({3'd0, mf_cnt} + need_w + 10'd2) <= 10'd64;
-        if (st_ch_w == 3'd2) room_r = ({3'd0, gf_cnt} + need_w + 10'd2) <= 10'd64;
-        if (st_ch_w == 3'd4) room_r = ({3'd0, st_fifoin_w} + need_w + 10'd2) <= 10'd60;
+        if (st_ch_w == 3'd0) room_f = ({3'd0, mf_cnt} + need + 10'd2) <= 10'd64;
+        if (st_ch_w == 3'd2) room_f = ({3'd0, gf_cnt} + need + 10'd2) <= 10'd64;
+        if (st_ch_w == 3'd4) room_f = ({3'd0, st_fifoin_w} + need + 10'd2) <= 10'd60;
     end
-end
+endfunction
+
+wire room_r = room_f(infl_q + {6'd0, rn_w});
 
 wire issue_w = (rq_n != 2'd0) && !ar_pend_q && room_r;
+// A request that finds the queue empty and the read port free goes straight to AR (one clock
+// earlier than through the queue).
+wire bypass_w = ram_ena_w && (rq_n == 2'd0) && !ar_pend_q && room_f(infl_q + {6'd0, rn_new_w});
 wire ar_hs   = mem_arvalid_o && mem_arready_i;
 
 reg [22:0] ara_q; reg [2:0] arl_q;
@@ -635,7 +644,7 @@ end
 else
 begin
     reqprocessed_q <= 1'b0;
-    if (ram_ena_w)
+    if (ram_ena_w && !bypass_w)
     begin
         rq_adr[rq_wp] <= ram_adr_w;
         rq_cnt[rq_wp] <= ram_cnt_w;
@@ -648,20 +657,30 @@ begin
         arl_q     <= rq_cnt[rq_rp];
         rq_rp     <= ~rq_rp;
     end
-    rq_n <= rq_n + (ram_ena_w ? 2'd1 : 2'd0) - (issue_w ? 2'd1 : 2'd0);
+    else if (bypass_w)
+    begin
+        ar_pend_q <= 1'b1;
+        ara_q     <= ram_adr_w;
+        arl_q     <= ram_cnt_w;
+    end
+    rq_n <= rq_n + ((ram_ena_w && !bypass_w) ? 2'd1 : 2'd0) - (issue_w ? 2'd1 : 2'd0);
     if (ar_hs)
     begin
         ar_pend_q      <= 1'b0;
         reqprocessed_q <= 1'b1;
     end
-    infl_q <= infl_q + (issue_w ? {6'd0, rn_w} : 10'd0) - (mem_rvalid_i ? 10'd1 : 10'd0);
+    infl_q <= infl_q + (issue_w ? {6'd0, rn_w} : 10'd0) + (bypass_w ? {6'd0, rn_new_w} : 10'd0) - (mem_rvalid_i ? 10'd1 : 10'd0);
 end
 
 //-----------------------------------------------------------------
 // CPU
 //-----------------------------------------------------------------
 assign can_dma_w     = cpu_paused_i && wr_idle_w && (infl_q == 10'd0) && (rq_n == 2'd0) && !ar_pend_q;   // nothing of the last transfer still on the way
-assign cpu_inhibit_o = dma_request_w || dma_on_w || !wr_idle_w || !m2p_idle_w;
+// The CPU runs again when the transfer is over (PSX_MiSTer: dmaOn falls), it does not wait for the
+// SDRAM to answer the last RAM writes. Its RAM accesses are held in axi4_wb_tap (ram_wr_busy_o)
+// until those writes are done, so a CPU read after the DMA still sees the DMA data; I/O goes on.
+assign cpu_inhibit_o = dma_request_w || dma_on_w || !m2p_idle_w;
+assign ram_wr_busy_o = !wr_idle_w;
 // Request-mode CPU slice begins only after the bridge and tap actually
 // release ownership. A queued AXI write/device word cannot consume it.
 assign cpu_bus_released_w = !cpu_inhibit_o && !cpu_paused_i &&

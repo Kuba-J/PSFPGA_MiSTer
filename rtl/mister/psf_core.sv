@@ -50,6 +50,11 @@ module psf_core
 	input      [15:0] ld_data,
 	output            ld_busy,
 
+	// EXE side-load (clk1x): exe_done pulses after the EXE file was written to 0x1001000
+	// (expansion 1 at 1F001000h); exe_busy while the loader stub is written (hold reset)
+	input             exe_done,
+	output            exe_busy,
+
 	// SDRAM module (sound RAM of the Laxer SPU)
 	inout      [15:0] SDRAM_DQ,
 	output     [12:0] SDRAM_A,
@@ -168,6 +173,8 @@ always @(posedge clk1x) begin
 end
 wire system_reset = reset || (main_clear_enabled &&
     (main_clear_pending || (main_clear_req != main_clear_ack_sync[1])));
+wire exe_take;        // EXE side-load hook used (see EXE side-load below)
+reg  exe_armed = 0;
 reg system_reset2x = 1;
 always @(posedge clk2x) system_reset2x <= system_reset;
 
@@ -324,6 +331,8 @@ u_psf
 	,.cdrom_ext_cfg_addr_o(), .cdrom_ext_cfg_data_wr_o(), .cdrom_ext_cfg_stb_o(), .cdrom_ext_cfg_we_o()
 
 	,.cpu_enable_i({31'b0, cpu_enable})
+	,.exe_hook_i(exe_armed)
+	,.exe_hook_take_o(exe_take)
 	,.gpu_allow480i_i(1'b1)          // 480i: draw only the hidden field (hardware behaviour)
 	,.dbg_pc_o(dbg_pc), .dbg_inhibit_o(dbg_inhibit)
 	,.dbg_io_addr_o(dbg_io_addr), .dbg_io_data_o(dbg_io_data), .dbg_dma_o(dbg_dma), .dbg_irq_o(dbg_irq)
@@ -510,11 +519,135 @@ reg        ld_pending = 0;
 reg [15:0] ld_wd = 0;
 reg        ld_timeout = 0;   // sticky: a loader write timed out (diagnostics)
 
+// ----------------------------------------------------------------------------- EXE side-load
+// After an EXE download the loader stub (sim/exe/stub.S) is written to 0x1000100 (expansion 1,
+// 1F000100h). The next I-cache refill of the BIOS shell entry 80030000h is served from the
+// stub trampoline (mem_remap); the stub copies the EXE text to t_addr, clears the BSS, sets
+// gp/sp/fp from the header, flushes the I-cache and jumps to pc0. One shot per EXE download.
+localparam EXE_STUB_N = 7'd80;   // 16 bit words
+function [15:0] exe_rom(input [6:0] a);
+	case (a)
+		7'd0: exe_rom = 16'h9F00;
+		7'd1: exe_rom = 16'h3C08;
+		7'd2: exe_rom = 16'h0110;
+		7'd3: exe_rom = 16'h3508;
+		7'd4: exe_rom = 16'h0008;
+		7'd5: exe_rom = 16'h0100;
+		7'd6: exe_rom = 16'h0000;
+		7'd7: exe_rom = 16'h0000;
+		7'd8: exe_rom = 16'hBF00;
+		7'd9: exe_rom = 16'h3C08;
+		7'd10: exe_rom = 16'h1000;
+		7'd11: exe_rom = 16'h3508;
+		7'd12: exe_rom = 16'h0018;
+		7'd13: exe_rom = 16'h8D09;
+		7'd14: exe_rom = 16'h001C;
+		7'd15: exe_rom = 16'h8D0A;
+		7'd16: exe_rom = 16'h0800;
+		7'd17: exe_rom = 16'h250B;
+		7'd18: exe_rom = 16'h0007;
+		7'd19: exe_rom = 16'h1940;
+		7'd20: exe_rom = 16'h0000;
+		7'd21: exe_rom = 16'h0000;
+		7'd22: exe_rom = 16'h0000;
+		7'd23: exe_rom = 16'h8D6C;
+		7'd24: exe_rom = 16'h0004;
+		7'd25: exe_rom = 16'h256B;
+		7'd26: exe_rom = 16'hFFFC;
+		7'd27: exe_rom = 16'h254A;
+		7'd28: exe_rom = 16'h0000;
+		7'd29: exe_rom = 16'hAD2C;
+		7'd30: exe_rom = 16'hFFF9;
+		7'd31: exe_rom = 16'h1000;
+		7'd32: exe_rom = 16'h0004;
+		7'd33: exe_rom = 16'h2529;
+		7'd34: exe_rom = 16'h0028;
+		7'd35: exe_rom = 16'h8D09;
+		7'd36: exe_rom = 16'h002C;
+		7'd37: exe_rom = 16'h8D0A;
+		7'd38: exe_rom = 16'h0000;
+		7'd39: exe_rom = 16'h0000;
+		7'd40: exe_rom = 16'h0005;
+		7'd41: exe_rom = 16'h1940;
+		7'd42: exe_rom = 16'h0000;
+		7'd43: exe_rom = 16'h0000;
+		7'd44: exe_rom = 16'h0000;
+		7'd45: exe_rom = 16'hA120;
+		7'd46: exe_rom = 16'hFFFF;
+		7'd47: exe_rom = 16'h254A;
+		7'd48: exe_rom = 16'hFFFB;
+		7'd49: exe_rom = 16'h1000;
+		7'd50: exe_rom = 16'h0001;
+		7'd51: exe_rom = 16'h2529;
+		7'd52: exe_rom = 16'h0030;
+		7'd53: exe_rom = 16'h8D09;
+		7'd54: exe_rom = 16'h0034;
+		7'd55: exe_rom = 16'h8D0A;
+		7'd56: exe_rom = 16'h0014;
+		7'd57: exe_rom = 16'h8D1C;
+		7'd58: exe_rom = 16'h0003;
+		7'd59: exe_rom = 16'h1120;
+		7'd60: exe_rom = 16'h4821;
+		7'd61: exe_rom = 16'h012A;
+		7'd62: exe_rom = 16'hE825;
+		7'd63: exe_rom = 16'h0120;
+		7'd64: exe_rom = 16'hF025;
+		7'd65: exe_rom = 16'h0120;
+		7'd66: exe_rom = 16'h0010;
+		7'd67: exe_rom = 16'h8D10;
+		7'd68: exe_rom = 16'h00A0;
+		7'd69: exe_rom = 16'h240A;
+		7'd70: exe_rom = 16'hF809;
+		7'd71: exe_rom = 16'h0140;
+		7'd72: exe_rom = 16'h0044;
+		7'd73: exe_rom = 16'h2409;
+		7'd74: exe_rom = 16'h2025;
+		7'd75: exe_rom = 16'h0000;
+		7'd76: exe_rom = 16'h0008;
+		7'd77: exe_rom = 16'h0200;
+		7'd78: exe_rom = 16'h2825;
+		7'd79: exe_rom = 16'h0000;
+		default: exe_rom = 16'h0000;
+	endcase
+endfunction
+
+reg        exe_act = 0, exe_wr = 0;
+reg  [6:0] exe_pos = 0;
+reg [27:0] exe_wa;
+reg [15:0] exe_wd;
+always @(posedge clk1x) begin
+	exe_wr <= 1'b0;
+	if (exe_done) begin
+		exe_act   <= 1'b1;
+		exe_pos   <= 7'd0;
+		exe_armed <= 1'b0;
+	end else if (exe_act && !exe_wr && !ld_pending && !ld_wr) begin
+		if (exe_pos == EXE_STUB_N) begin
+			exe_act   <= 1'b0;
+			exe_armed <= 1'b1;
+		end else begin
+			exe_wr  <= 1'b1;
+			exe_wa  <= 28'h1000100 + {20'd0, exe_pos, 1'b0};
+			exe_wd  <= exe_rom(exe_pos);
+			exe_pos <= exe_pos + 1'd1;
+		end
+	end
+	if (exe_take) exe_armed <= 1'b0;
+`ifdef VERILATOR
+	if (exe_take) $display("EXE hook: shell entry fetch redirected to the loader stub");
+`endif
+end
+assign exe_busy = exe_act;
+wire        ld_wr_m   = ld_wr | exe_wr;
+wire [27:0] ld_addr_m = exe_wr ? exe_wa : ld_addr;
+wire [15:0] ld_data_m = exe_wr ? exe_wd : ld_data;
+
+
 always @(posedge clk1x) begin
 	ld_ack_s1 <= ld_ack_tgl;
-	if (ld_wr) begin
-		ld_addr_q  <= ld_addr;
-		ld_data_q  <= ld_data;
+	if (ld_wr_m) begin
+		ld_addr_q  <= ld_addr_m;
+		ld_data_q  <= ld_data_m;
 		ld_tgl     <= ~ld_tgl;
 		ld_pending <= 1'b1;
 	end else if (ld_pending && ld_ack_s1 == ld_tgl) begin
@@ -523,10 +656,10 @@ always @(posedge clk1x) begin
 		ld_pending <= 1'b0;
 		ld_timeout <= 1'b1;
 	end
-	if (ld_wr || !ld_pending) ld_wd <= 0;
+	if (ld_wr_m || !ld_pending) ld_wd <= 0;
 	else if (!(&ld_wd)) ld_wd <= ld_wd + 1'd1;
 end
-assign ld_busy = ld_pending | ld_wr;
+assign ld_busy = ld_pending | ld_wr | exe_act;
 
 
 always @(posedge clk2x) begin

@@ -123,6 +123,7 @@ parameter CONF_STR = {
 	"PSX;;",          // must stay "PSX": Main_MiSTer turns on its PlayStation CD/memory card support only for this name.
 	                  // (folders games/PSX, saves/PSX)
 	"S1,CUECHD,Load CD;",
+	"F1,EXE,Load EXE;",
 	"-;",
 	"P3,Memory Cards;",
 	"P3-;",
@@ -257,8 +258,13 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(4), .BLKSZ(3)) hps_io
 
 //////////////////////////  DOWNLOADS  //////////////////////////////////
 
-// index 0 (+ region in bits 7:6) : BIOS, 251 : CD track info (sent by Main_MiSTer)
+// index 0 (+ region in bits 7:6) : BIOS, 1 : EXE, 251 : CD track info (sent by Main_MiSTer)
 assign bios_download = ioctl_download & (ioctl_index[5:0] == 0);
+wire exe_download = ioctl_download & (ioctl_index == 1);
+reg  exe_download_1 = 0;
+always @(posedge clk_1x) exe_download_1 <= exe_download;
+wire exe_done = exe_download_1 & ~exe_download;
+wire exe_busy;
 wire cdinfo_download = ioctl_download & (ioctl_index == 251);
 
 reg  [3:0] bios_slots = 0;     // which BIOS slots were loaded
@@ -271,7 +277,7 @@ reg [26:0] cdinfo_addr;
 reg        cdinfo_wr;
 
 wire ld_busy;
-assign ioctl_wait = ld_busy & bios_download;
+assign ioctl_wait = ld_busy & (bios_download | exe_download);
 
 always @(posedge clk_1x) begin
 	bios_download_1   <= bios_download;
@@ -300,7 +306,10 @@ always @(posedge clk_1x) begin
 end
 
 wire [27:0] ld_addr = 28'h1C00000 + {7'd0, ioctl_index[7:6], ioctl_addr[18:0]};
-wire        ld_wr   = bios_download & ioctl_wr;
+// EXE file (with header) to expansion 1 1F001000h = DDR 0x1001000, at most 0xBFF000 bytes (BIOS at 0x1C00000)
+wire [27:0] ld_addr_exe = 28'h1001000 + {4'd0, ioctl_addr[23:0]};
+wire        ld_exe   = exe_download & ioctl_wr & (ioctl_addr[26:0] < 27'hBFF000);
+wire        ld_wr    = (bios_download & ioctl_wr) | ld_exe;
 
 // CD image
 reg hasCD = 0;
@@ -381,7 +390,7 @@ end
 reg  [11:0] rst_cnt = 12'hFFF;
 always @(posedge clk_1x) begin
 	if (RESET | status[0] | buttons[1] | ~pll_locked |
-	    (bios_download_1 & ~bios_download) |
+	    (bios_download_1 & ~bios_download) | exe_done | exe_busy |
 	    cd_mount_reset)
 		rst_cnt <= 12'hFFF;
 	else if (rst_cnt) rst_cnt <= rst_cnt - 1'd1;
@@ -606,9 +615,11 @@ psf_core psf_core
 	.bios_sel(bios_sel),
 
 	.ld_wr(ld_wr),
-	.ld_addr(ld_addr),
+	.ld_addr(exe_download ? ld_addr_exe : ld_addr),
 	.ld_data(ioctl_dout),
 	.ld_busy(ld_busy),
+	.exe_done(exe_done),
+	.exe_busy(exe_busy),
 	.clk3x(clk_3x),
 	.SDRAM_DQ(SDRAM_DQ), .SDRAM_A(SDRAM_A), .SDRAM_DQML(SDRAM_DQML), .SDRAM_DQMH(SDRAM_DQMH), .SDRAM_BA(SDRAM_BA),
 	.SDRAM_nCS(SDRAM_nCS), .SDRAM_nWE(SDRAM_nWE), .SDRAM_nRAS(SDRAM_nRAS), .SDRAM_nCAS(SDRAM_nCAS),

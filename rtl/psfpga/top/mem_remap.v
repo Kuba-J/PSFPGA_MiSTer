@@ -60,6 +60,10 @@ module mem_remap
     ,input  [  1:0]  outport_rresp_i
     ,input  [  3:0]  outport_rid_i
     ,input           outport_rlast_i
+    // EXE side-load hook: the first I-cache refill of the shell entry line 80030000h
+    // is served from the loader stub in expansion region 1 (1F000100h)
+    ,input           exe_hook_i
+    ,output          exe_hook_take_o
 
     // Outputs
     ,output          inport_awready_o
@@ -134,6 +138,13 @@ end
 assign outport_awaddr_o  = awaddr_r;
 
 //--------------------------------------------------------------------
+// EXE side-load hook (I-cache AXI ID 4, main RAM 00030000h..0003000Fh, any mirror segment)
+//--------------------------------------------------------------------
+wire exe_hook_w = exe_hook_i && (inport_arid_i == 4'h4) &&
+                  (inport_araddr_i[28:4] == 25'h0003000);
+assign exe_hook_take_o = exe_hook_w && inport_arvalid_i && outport_arready_i;
+
+//--------------------------------------------------------------------
 // Read address remapping
 //--------------------------------------------------------------------  
 reg [31:0] araddr_r;
@@ -157,6 +168,9 @@ begin
         araddr_r[31:21] = 11'b0;
     else
         araddr_r[31:29] = 3'b0;
+
+    if (exe_hook_w)
+        araddr_r = {28'h0100010, inport_araddr_i[3:0]};
 end
 
 assign outport_araddr_o  = araddr_r;

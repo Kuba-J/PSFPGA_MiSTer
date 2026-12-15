@@ -198,6 +198,8 @@ module psf_top
     ,output          cdrom_ext_cfg_stb_o
     ,output          cdrom_ext_cfg_we_o
     ,input  [ 31:0]  cpu_enable_i
+    ,input           exe_hook_i       // EXE side-load: redirect the shell entry fetch to the loader stub
+    ,output          exe_hook_take_o
     ,input           gpu_allow480i_i
     ,output          gp1_write_o
     ,output [ 31:0]  gp1_data_o
@@ -433,6 +435,10 @@ wire           cpu_d_mem_arready_w;
 wire           cpu_inhibit_w;
 wire           cd3_rd_w;
 wire           cpu_paused_w;
+wire           dma_ram_wr_busy_w;
+wire  [ 31:0]  mc_spu_delay_w;
+wire  [ 31:0]  mc_cdrom_delay_w;
+wire  [ 31:0]  mc_com_delay_w;
 assign dbg_inhibit_o = cpu_inhibit_w;
 assign dbg_dma_o = {(spu_m2p_valid_w & spu_m2p_accept_w) | (spu_p2m_valid_w & spu_p2m_accept_w),
                     cdrom_p2m_valid_w & cdrom_p2m_accept_w,
@@ -931,6 +937,9 @@ psf_dma_bridge
 u_dma
 (
      .cpu_paused_i(cpu_paused_w)
+    ,.mc_spu_delay_i(mc_spu_delay_w)
+    ,.mc_cdrom_delay_i(mc_cdrom_delay_w)
+    ,.mc_com_delay_i(mc_com_delay_w)
     // Inputs
     ,.clk_i(clk_i)
     ,.rst_i(rst_i)
@@ -983,6 +992,7 @@ u_dma
     ,.cfg_err_o(wb_dma_err_w)
     ,.irq_o(irq_dma_w)
     ,.cpu_inhibit_o(cpu_inhibit_w)
+    ,.ram_wr_busy_o(dma_ram_wr_busy_w)
     ,.cd3_rd_o(cd3_rd_w)
     ,.cd3_data_i(cdrom_p2m_data_w[7:0])
     ,.cd3_awvalid_o(dbg_axi_awvalid_w), .cd3_awaddr_o(dbg_axi_awaddr_w), .cd3_awid_o(dbg_axi_awid_w), .cd3_awlen_o(dbg_axi_awlen_w)
@@ -1177,6 +1187,9 @@ u_iomux
     ,.inport_stall_o(cpu_d_io_stall_w)
     ,.inport_ack_o(cpu_d_io_ack_w)
     ,.inport_err_o(cpu_d_io_err_w)
+    ,.mc_spu_delay_o(mc_spu_delay_w)
+    ,.mc_cdrom_delay_o(mc_cdrom_delay_w)
+    ,.mc_com_delay_o(mc_com_delay_w)
     ,.outport_joy_addr_o(wb_joy_addr_w)
     ,.outport_joy_data_wr_o(wb_joy_data_wr_w)
     ,.outport_joy_stb_o(wb_joy_stb_w)
@@ -1551,6 +1564,8 @@ u_mem_remap
     ,.outport_rresp_i(remap_axi_rresp_w)
     ,.outport_rid_i(remap_axi_rid_w)
     ,.outport_rlast_i(remap_axi_rlast_w)
+    ,.exe_hook_i(exe_hook_i)
+    ,.exe_hook_take_o(exe_hook_take_o)
 
     // Outputs
     ,.inport_awready_o(mem_arb_awready_w)
@@ -1621,6 +1636,7 @@ u_io_tap
      .clk_i(clk_i)
     ,.rst_i(rst_i)
     ,.inhibit_i(cpu_inhibit_w)
+    ,.mem_hold_i(dma_ram_wr_busy_w)
     ,.inhibit_o(cpu_paused_w)
     ,.inport_awvalid_i(cpu_d_awvalid_w)
     ,.inport_awaddr_i(cpu_d_awaddr_w)

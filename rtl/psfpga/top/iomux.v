@@ -84,6 +84,10 @@ module iomux
     ,output          inport_stall_o
     ,output          inport_ack_o
     ,output          inport_err_o
+    // memory control registers 1F801000..1F801020 (delay values for the DMA timing model)
+    ,output [ 31:0]  mc_spu_delay_o          // 1F801014
+    ,output [ 31:0]  mc_cdrom_delay_o        // 1F801018
+    ,output [ 31:0]  mc_com_delay_o          // 1F801020
     ,output [ 31:0]  outport_joy_addr_o
     ,output [ 31:0]  outport_joy_data_wr_o
     ,output          outport_joy_stb_o
@@ -647,7 +651,45 @@ else if (~inport_stall_o)
 assign {src_uart_w, src_mc1_w, src_joy_w, src_sio_w, src_mc2_w, src_irq_w, src_dma_w, src_tmr_w, src_cdrom_w, src_gpu_w, src_mdec_w, src_spu_w, src_exp2_w, src_atcons_w} = region_q;
 
 // Not yet supported
-wire src_dummy_w = src_mc1_w | src_mc2_w | src_exp2_w;
+wire src_dummy_w = src_mc2_w | src_exp2_w;
+
+//-----------------------------------------------------------------
+// Memory control registers 1F801000..1F801020 (PSX_MiSTer memctrl.vhd: reset values, writable bits).
+// Answered here like the other internal registers; the delay registers drive the DMA timing model.
+//-----------------------------------------------------------------
+reg [31:0] mc_q [0:8];
+wire [3:0] mc_idx_w = addr_q[5:2];
+wire [31:0] mc_wdata_w = { sel_q[3] ? data_q[31:24] : mc_q[mc_idx_w][31:24],
+                           sel_q[2] ? data_q[23:16] : mc_q[mc_idx_w][23:16],
+                           sel_q[1] ? data_q[15: 8] : mc_q[mc_idx_w][15: 8],
+                           sel_q[0] ? data_q[ 7: 0] : mc_q[mc_idx_w][ 7: 0] };
+always @ (posedge clk_i)
+if (rst_i)
+begin
+    mc_q[0] <= 32'h1F000000;   // EXP1 base
+    mc_q[1] <= 32'h1F802000;   // EXP2 base
+    mc_q[2] <= 32'h0013243F;   // EXP1 delay
+    mc_q[3] <= 32'h00003022;   // EXP3 delay
+    mc_q[4] <= 32'h0013243F;   // BIOS delay
+    mc_q[5] <= 32'h200931E1;   // SPU delay
+    mc_q[6] <= 32'h00020843;   // CDROM delay
+    mc_q[7] <= 32'h00070777;   // EXP2 delay
+    mc_q[8] <= 32'h00031125;   // COM delay
+end
+else if (wr_done_w && src_mc1_w && mc_idx_w <= 4'd8)
+begin
+    case (mc_idx_w)
+    4'd5, 4'd6: mc_q[mc_idx_w] <= {mc_wdata_w[31], mc_q[mc_idx_w][30], mc_wdata_w[29], mc_q[mc_idx_w][28],
+                                   mc_wdata_w[27:24], mc_q[mc_idx_w][23:21], mc_wdata_w[20:0]};
+    4'd8:       mc_q[mc_idx_w] <= {mc_q[mc_idx_w][31:18], mc_wdata_w[17:0]};
+    default:    mc_q[mc_idx_w] <= mc_wdata_w;
+    endcase
+end
+
+assign mc_spu_delay_o   = mc_q[5];
+assign mc_cdrom_delay_o = mc_q[6];
+assign mc_com_delay_o   = mc_q[8];
+wire [31:0] mc_rdata_w = (mc_idx_w <= 4'd8) ? mc_q[mc_idx_w] : 32'd0;
 
 wire [31:0] addr_word_w = {addr_q[31:2], 2'b0};
 wire [31:0] addr_byte_w = addr_q;
@@ -752,6 +794,7 @@ begin
       src_mdec_w    : outport_ack_r = outport_mdec_ack_i;
       src_atcons_w  : outport_ack_r = outport_atcons_ack_i;
       src_uart_w    : outport_ack_r = outport_uart_ack_i;
+      src_mc1_w     : outport_ack_r = 1'b1;
       src_dummy_w   : outport_ack_r = 1'b1;
     endcase
 
@@ -768,6 +811,7 @@ begin
       src_mdec_w    : outport_data_r = outport_mdec_data_rd_i;
       src_atcons_w  : outport_data_r = outport_atcons_data_rd_i;
       src_uart_w    : outport_data_r = outport_uart_data_rd_i;
+      src_mc1_w     : outport_data_r = mc_rdata_w;
     endcase    
 end
 

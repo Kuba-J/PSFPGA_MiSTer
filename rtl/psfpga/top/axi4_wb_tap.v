@@ -45,6 +45,7 @@ module axi4_wb_tap
      input           clk_i
     ,input           rst_i
     ,input           inhibit_i
+    ,input           mem_hold_i      // hold new RAM (non wishbone) accesses, I/O still passes
     ,output          inhibit_o
     ,input           inport_awvalid_i
     ,input  [ 31:0]  inport_awaddr_i
@@ -207,7 +208,8 @@ begin
     end
 end
 
-wire read_accept_w       = ((read_port_q == read_port_r && read_pending_q != 4'hF) || (read_pending_q == 4'h0) && ~write_in_prog_w) && ~inhibit_q;
+wire read_accept_w       = ((read_port_q == read_port_r && read_pending_q != 4'hF) || (read_pending_q == 4'h0) && ~write_in_prog_w) && ~inhibit_q &&
+                           ~(mem_hold_i & ~read_port_r);
 
 assign outport_arvalid_o = inport_arvalid_i & read_accept_w & ~read_port_r;
 assign outport_araddr_o  = {inport_araddr_i[31:2], 2'b0};
@@ -351,7 +353,8 @@ begin
     end
 end
 
-wire write_accept_w      = ((write_port_q == write_port_r && write_pending_q != 4'hF) || (write_pending_q == 4'h0)) && ~inhibit_q;
+wire write_accept_w      = ((write_port_q == write_port_r && write_pending_q != 4'hF) || (write_pending_q == 4'h0)) && ~inhibit_q &&
+                           ~(mem_hold_i & ~write_port_r);
 
 assign outport_awvalid_o = inport_awvalid_i & ~awvalid_q & write_accept_w & ~write_port_r;
 assign outport_awaddr_o  = {inport_awaddr_i[31:2], 2'b0};
