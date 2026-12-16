@@ -371,6 +371,7 @@ localparam STATE_ACCESS     = 3'd1;
 localparam STATE_RESP       = 3'd2;
 localparam STATE_ERR        = 3'd3;
 localparam STATE_EXT        = 3'd4;     // external bus access running (psf_extbus)
+localparam STATE_EXTRD      = 3'd5;     // external read: bus delay running, device not read yet
 
 reg [STATE_W-1:0] state_q;
 reg [STATE_W-1:0] next_state_r;
@@ -378,11 +379,14 @@ reg [STATE_W-1:0] next_state_r;
 reg               output_stall_r;
 
 // External bus (CD-ROM, SPU, EXP2 1F802xxx): timed by psf_extbus from the memory control
-// registers, as the PS1 / PSX_MiSTer memorymux. The device is accessed at once as before; a write
-// is taken when the external bus takes it, a read answers when its bus time is over.
+// registers, as the PS1 / PSX_MiSTer memorymux. A write goes to the device at once and is taken
+// when the external bus takes it; a read answers when its bus time is over. A CD-ROM read goes to the
+// controller at the end of its read delay (memorymux EXT_READ_NEXT, STATE_EXTRD until then), so it
+// sees what the register holds then (interrupt flags set during the delay); the CD-ROM answers at
+// once. The other devices are read at the start (the SPU needs the bus time to answer).
 wire addr_ext_w   = addr_cdrom_w | addr_spu_w | addr_atcons_w | addr_exp2_w | addr_uart_w;
 reg  ext_q;
-wire ext_rd_done_w, ext_wr_free_w, ext_idle_w;
+wire ext_rd_done_w, ext_rd_go_w, ext_wr_free_w, ext_idle_w;
 reg  ext_rd_d1_q, ext_rd_d2_q;
 reg  ext_have_q;
 reg  [31:0] ext_rdata_q;
@@ -413,6 +417,11 @@ begin
               next_state_r = ext_q ? ((we_q && (ext_wr_free_w || ext_wfree_q)) ? STATE_IDLE : STATE_EXT) :
                              (we_q ? STATE_IDLE : STATE_RESP);
     end
+    STATE_EXTRD:
+    begin
+          if (ext_rd_go_w)
+              next_state_r = STATE_ACCESS;
+    end
     STATE_EXT:
     begin
           if (ext_wr_ack_w || ext_rd_ack_w)
@@ -427,7 +436,7 @@ begin
     endcase
 
     if (accept_w)
-        next_state_r = invalid_addr_w ? STATE_ERR : STATE_ACCESS;
+        next_state_r = invalid_addr_w ? STATE_ERR : (addr_cdrom_w && !inport_we_i) ? STATE_EXTRD : STATE_ACCESS;
 end
 
 // Update state
@@ -902,6 +911,7 @@ u_extbus
     ,.ram_access_i(cpu_ram_access_i)
     ,.int_access_i(accept_w && !addr_ext_w)
     ,.rd_done_o(ext_rd_done_w)
+    ,.rd_go_o(ext_rd_go_w)
     ,.wr_free_o(ext_wr_free_w)
     ,.idle_o(ext_idle_w)
 );

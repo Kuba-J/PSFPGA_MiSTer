@@ -28,6 +28,7 @@ module psf_extbus
     ,input           int_access_i    // CPU access to the internal bus taken (clears lastactive)
 
     ,output          rd_done_o
+    ,output          rd_go_o         // read strobe on the bus: the device is read now (end of the read delay)
     ,output          wr_free_o
     ,output          idle_o          // nothing pending, external bus idle
 );
@@ -63,6 +64,11 @@ wire [1:0]  sel_size_w = (start_sel_i == 4'hF) ? 2'd2 :
                          (start_sel_i == 4'h3 || start_sel_i == 4'hC) ? 2'd1 : 2'd0;
 
 assign rd_done_o = (ext_state == E_READ) && ext_finished && (main_q == M_RD);
+// The device is read in E_READ_NEXT of the last step (memorymux reads the bus there, after the read
+// delay): a register that changes during the delay (e.g. the CD-ROM interrupt flags) is seen.
+assign rd_go_o   = (ext_state == E_READ_NEXT) && (main_q == M_RD) &&
+                   ((!width && ext_byteStep == 2'd3) || (!width && ext_byteStep == 2'd1 && m_size == 2'd1) ||
+                    (!width && ext_byteStep == 2'd0 && m_size == 2'd0) || (width && (ext_byteStep == 2'd2 || m_size != 2'd2)));
 assign wr_free_o = (main_q == M_WR) && (ext_state == E_IDLE);
 assign idle_o    = (main_q == M_IDLE) && (ext_state == E_IDLE) && (ext_reccount == 6'd0);
 
