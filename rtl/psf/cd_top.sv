@@ -3111,7 +3111,18 @@ module cd_top (
 
          endcase
 
-         if (trackinfo_write) begin
+         if (!trackinfo_write && !FifoParam_Empty) begin
+
+            trackInfo_addrA <= 7'(FifoParam_Dout[6:4] * 8 + FifoParam_Dout[6:4] * 2 + FifoParam_Dout[3:0]);
+
+         end
+
+      end
+
+      // Track info (the TOC of the inserted disc) from the HPS. Taken also while the console is
+      // in reset: the HPS sends it when a disc is mounted, which can be during a core reset (BIOS
+      // load, main RAM clear after reset); a dropped TOC leaves the old / empty track table.
+      if (trackinfo_write) begin
 
             newCDCounter <= '1;
 
@@ -3152,12 +3163,6 @@ module cd_top (
                trackInfo_addrA <= trackinfo_addr[8:2];
                trackInfo_wrenA <= 1'b1;
             end
-
-         end else if (!FifoParam_Empty) begin
-
-            trackInfo_addrA <= 7'(FifoParam_Dout[6:4] * 8 + FifoParam_Dout[6:4] * 2 + FifoParam_Dout[3:0]);
-
-         end
 
       end
 
