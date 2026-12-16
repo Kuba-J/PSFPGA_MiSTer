@@ -229,8 +229,12 @@ assign SDRAM_nRAS = command[2];
 assign SDRAM_nCAS = command[1];
 assign SDRAM_nWE  = command[0];
 
-reg [15:0] dq_out;
-reg        dq_oe = 0;
+// No synchronous clear / load on the DQ output and output enable registers (the RAM clear writes a
+// constant 0, idle drives oe 0): an I/O cell register cannot use both, Quartus would then leave them in
+// the core (176279 "cannot simultaneously use clear and load signals") and the write data reaches the
+// pins later and with skew. As sys tcl does for *|SDRAM_* registers.
+(* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *) reg [15:0] dq_out;
+(* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *) reg        dq_oe = 0;
 assign SDRAM_DQ = dq_oe ? dq_out : 16'hZZZZ;
 
 reg [15:0] dq_reg;
