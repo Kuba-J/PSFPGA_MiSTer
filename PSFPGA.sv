@@ -120,8 +120,7 @@ assign DDRAM_CLK = clk_2x;
 // 0123456789ABCDEFGHIJKLMNOPQRSTUV 0123456789ABCDEFGHIJKLMNOPQRSTUV
 `include "build_id.v"
 parameter CONF_STR = {
-	"PSX;;",          // must stay "PSX": Main_MiSTer turns on its PlayStation CD/memory card support only for this name.
-	                  // (folders games/PSX, saves/PSX)
+	"PSFPGA;;",
 	"S1,CUECHD,Load CD;",
 	"F1,EXE,Load EXE;",
 	"-;",
