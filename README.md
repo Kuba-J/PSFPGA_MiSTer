@@ -41,11 +41,19 @@ never compete for memory. With single SDRAM they share one module.
 
 ## Usage
 
-- The core uses the name `PSX`, so Main_MiSTer treats it like the official PlayStation core: games go in
-  `games/PSX`, memory cards are saved in `saves/PSX`.
-- A PlayStation BIOS is required and is not included. BIOS files are named and placed the same way as
-  for the official [PSX core](https://github.com/MiSTer-devel/PSX_MiSTer).
-- CD images: `.cue` / `.chd`.
+- The core uses its own name, `PSFPGA`, and requires a modified version of Main_MiSTer (`MiSTer_PSFPGA`).
+- Copy `MiSTer_PSFPGA` to the root of your MiSTer SD card alongside the original `MiSTer` executable.
+- Add the following section to `MiSTer.ini`:
+
+  ```ini
+  [PSFPGA]
+  main=MiSTer_PSFPGA
+  ```
+
+- Games, BIOS files and memory cards are shared with the official PlayStation core using the existing `games/PSX` and `saves/PSX` directories. No additional copies are required.
+- Core settings and controller mappings are stored separately, allowing PSFPGA and the official PSX core to coexist independently.
+- A PlayStation BIOS is required and is not included. BIOS filenames and locations are the same as for the official [PSX core](https://github.com/MiSTer-devel/PSX_MiSTer).
+- Supported CD image formats: `.cue` / `.chd`.
 
 ## License
 
