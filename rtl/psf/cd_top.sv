@@ -488,6 +488,38 @@ module cd_top (
       else                        return 5'd22;
    endfunction
 
+   // Seek timing based on measurements from real PlayStation hardware (SCPH-5501).
+   function automatic logic [7:0] getMeasuredSeekTimeMul(input logic [18:0] distance, input logic doubleSpeed);
+      logic [7:0] mul;
+      if (doubleSpeed) begin
+         if      (distance < 19'd32)     mul = 8'd23;
+         else if (distance < 19'd128)    mul = 8'd12;
+         else if (distance < 19'd512)    mul = 8'd14;
+         else if (distance < 19'd2048)   mul = 8'd21;
+         else if (distance < 19'd4096)   mul = 8'd22 + 8'(distance >> 8);
+         else if (distance < 19'd8192)   mul = 8'd30 + 8'(distance >> 9);
+         else if (distance < 19'd16384)  mul = 8'd46;
+         else if (distance < 19'd32768)  mul = 8'd43;
+         else if (distance < 19'd131072) mul = 8'd27 + 8'(distance >> 11);
+         else                         mul = 8'd59 + 8'(distance >> 12);
+      end else begin
+         if      (distance < 19'd32)     mul = 8'd23;
+         else if (distance < 19'd128)    mul = 8'd22;
+         else if (distance < 19'd512)    mul = 8'd16;
+         else if (distance < 19'd2048)   mul = 8'd17;
+         else if (distance < 19'd4500)   mul = 8'd3 + 8'(distance >> 7);
+         else if (distance < 19'd8192)   mul = 8'd37;
+         else if (distance < 19'd16384)  mul = 8'd33;
+         else if (distance < 19'd32768)  mul = 8'd27;
+         else if (distance < 19'd65536)  mul = 8'd31 + 8'(distance >> 13);
+         else if (distance < 19'd86016)  mul = 8'd38;
+         else                         mul = 8'd17 + 8'(distance >> 12);
+      end
+
+      if (mul > 8'd137) return 8'd137;
+      return mul;
+   endfunction
+
    assign fullyIdle = (!cmd_busy && !working && !driveBusy && sectorFetchState == SFETCH_IDLE && sectorProcessState == SPROC_IDLE && copyState == COPY_IDLE);
 
    SyncFifoFallThrough #(
@@ -2032,27 +2064,21 @@ module cd_top (
                if (readLBA > seekStartLBA) seekTimeMul <= (diffLBA < 19'd2) ? 8'd1 : 8'(diffLBA - 19'd1);
                else                      seekTimeMul <= (diffLBA >= 19'(seekSpt_v - 5'd1)) ? 8'd0 : 8'(19'(seekSpt_v) - diffLBA - 19'd1);
             end
-            // todo: research more accurate values
-            else if (diffLBA < 19'd3)
-               seekTimeMul <= 8'd3;
-            else if (diffLBA < 19'd5)
-               seekTimeMul <= 8'(diffLBA);
+            // extreme sled seek only when starting from inner position after Stop
+            else if (diffLBA >= 19'd250000 && currentLBA == 19'd0)
+               seekTimeMul <= 8'd137;
+            else if (FORCECDSPEED == 3'b000 &&
+                     (driveState == DRIVE_SEEKLOGICAL || driveState == DRIVE_SEEKPHYSICAL))
+               seekTimeMul <= getMeasuredSeekTimeMul(diffLBA, modeReg[7]);
+            // Keep the original seek timing for implicit seeks and forced CD speeds.
             else if (diffLBA < 19'd32)
                seekTimeMul <= 8'd5;
             else if (diffLBA < 19'd75)
-               seekTimeMul <= 8'(5 + diffLBA / 8);    // 5 .. 14
+               seekTimeMul <= 8'(5 + diffLBA / 8);
             else if (diffLBA < 19'd4500)
-               seekTimeMul <= 8'(14 + diffLBA / 256); // 14 .. 31
-
-            else if (diffLBA < 19'd250000)
-               seekTimeMul <= 8'(31 + diffLBA / 8192); // 31 .. 73
-            else begin
-               // extreme sled seek only when starting from inner position after Stop
-               if (currentLBA == 19'd0)
-                  seekTimeMul <= 8'd137;
-               else
-                  seekTimeMul <= 8'(31 + diffLBA / 8192);
-            end
+               seekTimeMul <= 8'(14 + diffLBA / 256);
+            else
+               seekTimeMul <= 8'(31 + diffLBA / 8192);
 
          end
 
