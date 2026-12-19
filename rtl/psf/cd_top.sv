@@ -2067,18 +2067,8 @@ module cd_top (
             // extreme sled seek only when starting from inner position after Stop
             else if (diffLBA >= 19'd250000 && currentLBA == 19'd0)
                seekTimeMul <= 8'd137;
-            else if (FORCECDSPEED == 3'b000 &&
-                     (driveState == DRIVE_SEEKLOGICAL || driveState == DRIVE_SEEKPHYSICAL))
-               seekTimeMul <= getMeasuredSeekTimeMul(diffLBA, modeReg[7]);
-            // Keep the original seek timing for implicit seeks and forced CD speeds.
-            else if (diffLBA < 19'd32)
-               seekTimeMul <= 8'd5;
-            else if (diffLBA < 19'd75)
-               seekTimeMul <= 8'(5 + diffLBA / 8);
-            else if (diffLBA < 19'd4500)
-               seekTimeMul <= 8'(14 + diffLBA / 256);
             else
-               seekTimeMul <= 8'(31 + diffLBA / 8192);
+               seekTimeMul <= getMeasuredSeekTimeMul(diffLBA, modeReg[7]);
 
          end
 
