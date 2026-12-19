@@ -40,6 +40,8 @@ module mpx_issue
     // Inputs
      input           clk_i
     ,input           rst_i
+    ,input           dma_hold_i
+    ,output          drain_idle_o
     ,input           fetch_valid_i
     ,input  [ 31:0]  fetch_instr_i
     ,input  [ 31:0]  fetch_pc_i
@@ -240,6 +242,7 @@ wire        pipe_squash_x_m_w;
 reg         opcode_issue_r;
 reg         opcode_accept_r;
 wire        pipe_stall_raw_w;
+wire        pipe_drain_idle_w;
 
 wire        pipe_load_x_w;
 wire        pipe_store_x_w;
@@ -351,6 +354,7 @@ u_pipe_ctrl
     ,.result_m_o(pipe_result_m_w)
     ,.operand_rt_m_o(lsu_opcode_rt_operand_m_o) // (for LWL, LWR)
 
+    ,.drain_idle_o(pipe_drain_idle_w)
     ,.stall_o(pipe_stall_raw_w)
     ,.squash_x_m_o(pipe_squash_x_m_w)
 
@@ -516,8 +520,10 @@ begin
     if ((pipe_load_x_w || pipe_store_x_w) && (issue_mul_w || issue_div_w || issue_cop0_w || issue_cop1_w || issue_cop2_w || issue_cop3_w))
         scoreboard_r = 32'hFFFFFFFF;
 
-    // Stall - no issues...
-    if (lsu_stall_i || stall_w || div_pending_q || mul_pending_q || 
+    // A pending DMA stops new issue, not the X/M/WB stages. In-flight load
+    // responses and posted writes must finish before the DMA owns the bus.
+    // Do not OR this into stall_w: that would freeze memory writeback.
+    if (dma_hold_i || lsu_stall_i || stall_w || div_pending_q || mul_pending_q || 
         cop0_pending_q || cop1_pending_q || cop2_rd_hazard_w || cop3_pending_q || (|cop_stall_w))
         ;
     // Handling exception
@@ -547,6 +553,8 @@ assign interrupt_inhibit_o  = cop0_pending_q || cop1_pending_q || cop2_wrblk_q |
 assign fetch_accept_o       = opcode_valid_w ? (opcode_accept_r & ~take_interrupt_i) : 1'b1;
 
 assign stall_w              = pipe_stall_raw_w;
+assign drain_idle_o         = pipe_drain_idle_w && !lsu_stall_i &&
+                              !mul_pending_q && !div_pending_q;
 
 //-------------------------------------------------------------
 // Register File

@@ -130,6 +130,7 @@ module mpx_pipe_ctrl
     ,output [5:0]    cop0_waddr_wb_o
     ,output [31:0]   cop0_wdata_wb_o
 
+    ,output          drain_idle_o
     ,output          stall_o
     ,output          squash_x_m_o
 );
@@ -441,6 +442,11 @@ begin
 end
 
 // Instruction completion (for debug)
+// COMPLETE also covers faulting instructions with valid_* cleared.
+assign drain_idle_o     = !(ctrl_x_q[`PCINFO_COMPLETE] ||
+                            ctrl_m_q[`PCINFO_COMPLETE] ||
+                            ctrl_wb_q[`PCINFO_COMPLETE]);
+
 wire complete_wb_w     = ctrl_wb_q[`PCINFO_COMPLETE] & ~issue_stall_i;
 
 assign valid_wb_o      = valid_wb_q & ~issue_stall_i;

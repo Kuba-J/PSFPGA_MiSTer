@@ -435,6 +435,9 @@ wire           cpu_d_mem_arready_w;
 wire           cpu_inhibit_w;
 wire           cd3_rd_w;
 wire           cpu_paused_w;
+wire           cpu_drain_idle_w;
+reg            cpu_dma_hold_q;
+wire           cpu_dma_hold_w = cpu_inhibit_w || cpu_dma_hold_q || cpu_paused_w;
 wire           dma_ram_wr_busy_w;
 wire           cpu_i_arvalid_arb_w;
 wire           cpu_i_rready_arb_w;
@@ -699,8 +702,23 @@ assign mdec_p2m_data_w = mdec_p2m_data_i;
 // axi4_wb_tap), so code a DMA has just written is never fetched from RAM before it is there.
 // A refill already presented to the arbiter is not withdrawn (AXI: ARVALID stays until ARREADY).
 //-----------------------------------------------------------------
+// When DMA is requested, stop new I-cache bus requests as well as CPU
+// instruction issue. A presented/accepted AR must still finish.
 reg  cpu_i_ar_presented_q;
-wire cpu_i_ar_hold_w = dma_ram_wr_busy_w && !cpu_i_ar_presented_q;
+reg  cpu_i_read_pending_q;
+wire cpu_i_ar_hold_w = (dma_ram_wr_busy_w || cpu_dma_hold_w) && !cpu_i_ar_presented_q;
+wire cpu_dma_grant_w = cpu_inhibit_w && cpu_drain_idle_w &&
+                       !cpu_i_ar_presented_q && !cpu_i_read_pending_q;
+
+// dmaRequest can drop briefly while an older CPU access touches DMA MMIO.
+// Keep issue stopped until the already-issued instructions have drained.
+always @(posedge clk_i)
+if (rst_i)
+    cpu_dma_hold_q <= 1'b0;
+else if (cpu_drain_idle_w && !cpu_i_ar_presented_q && !cpu_i_read_pending_q)
+    cpu_dma_hold_q <= 1'b0;
+else if (cpu_inhibit_w)
+    cpu_dma_hold_q <= 1'b1;
 assign cpu_i_arvalid_arb_w = cpu_i_arvalid_w & ~cpu_i_ar_hold_w;
 assign cpu_i_arready_w     = cpu_i_arready_arb_w & ~cpu_i_ar_hold_w;
 always @ (posedge clk_i )
@@ -710,6 +728,17 @@ else if (cpu_i_arvalid_arb_w && cpu_i_arready_arb_w)
     cpu_i_ar_presented_q <= 1'b0;
 else if (cpu_i_arvalid_arb_w)
     cpu_i_ar_presented_q <= 1'b1;
+
+// I-cache issues at most one AXI read burst at a time. Count the bus
+// response, not the BIOS delay buffer: the latter can drain independently.
+always @(posedge clk_i)
+if (rst_i)
+    cpu_i_read_pending_q <= 1'b0;
+else if (cpu_i_arvalid_arb_w && cpu_i_arready_arb_w)
+    cpu_i_read_pending_q <= cpu_i_read_pending_q ||
+                            !(cpu_i_rvalid_arb_w && cpu_i_rready_arb_w && cpu_i_rlast_arb_w);
+else if (cpu_i_rvalid_arb_w && cpu_i_rready_arb_w && cpu_i_rlast_arb_w)
+    cpu_i_read_pending_q <= 1'b0;
 
 
 //-----------------------------------------------------------------
@@ -1746,7 +1775,8 @@ u_io_tap
     // Inputs
      .clk_i(clk_i)
     ,.rst_i(rst_i)
-    ,.inhibit_i(cpu_inhibit_w)
+    // Block the bus only AFTER older CPU instructions and transactions drain.
+    ,.inhibit_i(cpu_dma_grant_w)
     ,.mem_hold_i(dma_ram_wr_busy_w)
     ,.inhibit_o(cpu_paused_w)
     ,.inport_awvalid_i(cpu_d_awvalid_w)
@@ -1829,6 +1859,8 @@ u_cpu
     // Inputs
      .clk_i(clk_i)
     ,.rst_i(rst_cpu_w)
+    ,.dma_hold_i(cpu_dma_hold_w)
+    ,.drain_idle_o(cpu_drain_idle_w)
     ,.mem_d_awready_i(cpu_d_awready_w)
     ,.mem_d_wready_i(cpu_d_wready_w)
     ,.mem_d_bvalid_i(cpu_d_bvalid_w)

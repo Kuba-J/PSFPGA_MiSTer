@@ -52,6 +52,7 @@ module psf_dmem
     // Outputs
     ,output [ 31:0]  mem_data_rd_o
     ,output          mem_accept_o
+    ,output          drain_idle_o
     ,output          mem_ack_o
     ,output          mem_error_o
     ,output [ 10:0]  mem_resp_tag_o
@@ -173,6 +174,10 @@ wire [72-1:0] req_w;
 
 // Push on transaction and other FIFO not full
 wire          req_push_w   = (mem_rd_i || mem_wr_i != 4'b0) && ~(dmem_access_w || cache_ctrl_w || mem_isolate_i);
+
+// The CPU may have retired a posted store while it is still queued or
+// waiting for its AXI B response. Do not grant DMA across that store.
+assign drain_idle_o = !req_valid_w && !request_pending_q && !req_push_w;
 
 psf_dmem_fifo
 #( 

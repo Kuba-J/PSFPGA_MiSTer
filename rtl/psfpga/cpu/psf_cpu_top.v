@@ -28,6 +28,8 @@ module psf_cpu_top
      input           clk_i
     ,output [ 31:0]  dbg_pc_o
     ,input           rst_i
+    ,input           dma_hold_i
+    ,output          drain_idle_o
     ,input           mem_d_awready_i
     ,input           mem_d_wready_i
     ,input           mem_d_bvalid_i
@@ -193,6 +195,9 @@ wire          dcache_ack_w;
 wire          dcache_error_w;
 wire [ 10:0]  dcache_resp_tag_w;
 
+wire          dmem_drain_idle_w, core_drain_idle_w;
+assign drain_idle_o = dmem_drain_idle_w && core_drain_idle_w;
+
 wire [ 31:0]  mem_d_awaddr_w;
 wire [ 31:0]  mem_d_araddr_w;
 
@@ -214,6 +219,7 @@ u_dmem
     ,.mem_flush_i(icache_flush_w) // Tied to common cache flush
     ,.mem_data_rd_o(dcache_data_rd_w)
     ,.mem_accept_o(dcache_accept_w)
+    ,.drain_idle_o(dmem_drain_idle_w)
     ,.mem_ack_o(dcache_ack_w)
     ,.mem_error_o(dcache_error_w)
     ,.mem_resp_tag_o(dcache_resp_tag_w)
@@ -274,6 +280,8 @@ u_cpu
      .clk_i(clk_i)
     ,.rst_i(rst_i)
 
+    ,.dma_hold_i(dma_hold_i)
+    ,.drain_idle_o(core_drain_idle_w)
     ,.intr_i(intr_i)
 
 `ifdef BOOT_RESTORE_FW

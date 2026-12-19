@@ -41,6 +41,8 @@ module mpx_core
     // Inputs
      input           clk_i
     ,input           rst_i
+    ,input           dma_hold_i
+    ,output          drain_idle_o
     ,input  [ 31:0]  mem_d_data_rd_i
     ,input           mem_d_accept_i
     ,input           mem_d_ack_i
@@ -429,6 +431,8 @@ u_issue
     // Inputs
      .clk_i(clk_i)
     ,.rst_i(rst_i)
+    ,.dma_hold_i(dma_hold_i)
+    ,.drain_idle_o(drain_idle_o)
     ,.fetch_valid_i(fetch_valid_w)
     ,.fetch_instr_i(fetch_instr_w)
     ,.fetch_pc_i(fetch_pc_w)

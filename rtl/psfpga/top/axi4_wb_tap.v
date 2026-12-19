@@ -133,7 +133,9 @@ always @ *
 begin
     mid_write_r = mid_write_q;
 
-    if (inport_wvalid_i && inport_wlast_i && inport_wready_o)
+    // A W-before-AW transaction can leave mid_write set after its AW.
+    // Once both channels are genuinely idle there is no partial write.
+    if (!write_in_prog_w || (inport_wvalid_i && inport_wlast_i && inport_wready_o))
         mid_write_r = 1'b0;
     else if (inport_awvalid_i && (!inport_awready_o || !inport_wlast_i || !inport_wvalid_i || !inport_wready_o))
         mid_write_r = 1'b1;
