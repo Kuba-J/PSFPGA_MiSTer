@@ -27,6 +27,9 @@ module psf_dma (
 
    output logic [22:0] ram_Adr = '0,
    output logic  [2:0] ram_cnt,
+   input  logic  [2:0] pf_ch,          // channel for read-ahead
+   output logic [23:0] pf_madr,
+   output logic [31:0] pf_bcr,
    output logic        ram_ena = 1'b0,
 
    input  logic        dma_wr,
@@ -195,6 +198,8 @@ module psf_dma (
    logic        fifoOut_Empty;
    logic        fifoOut_NearEmpty_3x;
    logic        fifoOut_NearEmpty;
+   logic        fifoOut_done;
+   logic        rep_done;
 
    // REPRODUCIBLEDMATIMING
    logic [19:0] REP_counter;               // 0..1048575
@@ -206,15 +211,12 @@ module psf_dma (
    logic [31:0] ss_out [0:63];
 
    assign toDevice = dmaSettings_D_CHCR[0];
+   assign pf_madr  = dmaArray_D_MADR[pf_ch];
+   assign pf_bcr   = dmaArray_D_BCR[pf_ch];
 
-   // Keep the linked-list/header and SPU prefetch contract unchanged.
    always_comb begin
-      if (dmaState == WORKING && toDevice &&
-          (activeChannel == 3'd0 || activeChannel == 3'd2) &&
-          !dmaSettings_D_CHCR[10] && !dmaSettings_D_CHCR[8] &&
-          !directionNeg && ram_Adr[4:2] == 3'b000 &&
-          requestedDwords + 8 <= requiredDwords)                ram_cnt = 3'b111;
-      else if ( directionNeg && ram_Adr[9:2] == 8'h01)          ram_cnt = 3'b000;
+      // up to 4 words per request
+      if      ( directionNeg && ram_Adr[9:2] == 8'h01)          ram_cnt = 3'b000;
       else if ( directionNeg && ram_Adr[9:2] == 8'h02)          ram_cnt = 3'b001;
       else if ( directionNeg && ram_Adr[9:2] == 8'h03)          ram_cnt = 3'b010;
       else if (!directionNeg && ram_Adr[9:2] == 8'hFF)          ram_cnt = 3'b000;
@@ -223,10 +225,18 @@ module psf_dma (
       else                                                      ram_cnt = 3'b011;
    end
 
-   // For DMA1 keep ownership until STOPPING has retired the completion/abort.
-   assign dmaOn = (((dmaState == PAUSING && dmaSettings_D_CHCR[10:9] != 2'b01) || (dmaState == STOPPING && activeChannel != 3'd1)) &&
-                   fifoOut_NearEmpty && (TURBO || REP_counter >= REP_target)) ? 1'b0 :
+   // a block to RAM holds the bus until its data is written
+   assign dmaOn = (((dmaState == PAUSING && (toDevice || dmaSettings_D_CHCR[10:9] != 2'b01)) || dmaState == STOPPING) &&
+                   fifoOut_done && (TURBO || rep_done)) ? 1'b0 :
                   (dmaState != OFF);
+
+   // To RAM: hold the bus until the last word leaves the FIFO.
+   // The bridge keeps the CPU off RAM until it is written.
+   assign fifoOut_done = toDevice ? fifoOut_NearEmpty : (!fifoOut_Wr && !fifoOut_Wr_prev);
+
+   // device -> RAM takes one clock longer, OTC does not
+   assign rep_done = (toDevice || activeChannel == 3'd6) ? (REP_counter >= REP_target)
+                                                       : (REP_counter >  REP_target);
 
    assign DICR_readback[5:0]   = DICR[5:0];
    assign DICR_readback[14:6]  = 9'b000000000;
@@ -722,6 +732,11 @@ module psf_dma (
                      if (dma_data[23])
                         dmaSettings_D_MADR <= dma_data[23:0];
                      dmaState <= STOPPING;
+                     // list end takes as long as a header
+                     if (toDevice) begin
+                        REP_target   <= 20'd6;
+                        REP_required <= 1'b1;
+                     end
                      if (DICR[16 + activeChannel])
                         DICR_IRQs[activeChannel] <= 1'b1;
                   end else begin
@@ -962,7 +977,7 @@ module psf_dma (
                end else begin
                   REP_refresh <= REP_refresh + 7'd1;
 
-                  if (REP_counter >= REP_target)
+                  if (rep_done)
                      REP_required <= 1'b0;
 
                   if (!ignoreCDTiming && activeChannel == 3'd3 && cd_memctrl[8] && com0_delay > 4'd0)
@@ -973,10 +988,9 @@ module psf_dma (
 
             STOPPING: begin
                autoread <= 1'b0;
-               if (fifoOut_NearEmpty &&
-                   (activeChannel != 3'd1 || (!fifoOut_Wr && !fifoOut_Wr_prev &&
-                    fifoOut_Empty && ram_write_idle))) begin
-                  if (TURBO || !REP_required || REP_counter >= REP_target) begin
+               // the bridge keeps the CPU off RAM until the last words are written
+               if (fifoOut_done) begin
+                  if (TURBO || !REP_required || rep_done) begin
                      if (activeChannel == 3'd1 && dma1_done_pending) begin
                         dbg_dma1_complete <= 1'b1;
                         if (DICR[17])
@@ -997,11 +1011,11 @@ module psf_dma (
 
             PAUSING: begin
                autoread <= 1'b0;
-               if (fifoOut_NearEmpty &&
+               // a block to RAM waits for its writes
+               if (fifoOut_done &&
                    (dmaSettings_D_CHCR[10:9] != 2'b01 || toDevice ||
-                    (!fifoOut_Wr && !fifoOut_Wr_prev &&
-                     fifoOut_Empty && ram_write_idle))) begin
-                  if (TURBO || !REP_required || REP_counter >= REP_target) begin
+                    (fifoOut_Empty && ram_write_idle))) begin
+                  if (TURBO || !REP_required || rep_done) begin
                      dmaState <= OFF;
                      isOn     <= 1'b0;
                      dmaArray_D_MADR[activeChannel] <= dmaSettings_D_MADR;

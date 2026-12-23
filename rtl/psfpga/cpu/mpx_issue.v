@@ -517,7 +517,9 @@ begin
         scoreboard_r[pipe_rd_x_w] = 1'b1;
 
     // Do not start multiply, division or COP operation in the cycle after a load (leaving only ALU operations and branches)
-    if ((pipe_load_x_w || pipe_store_x_w) && (issue_mul_w || issue_div_w || issue_cop0_w || issue_cop1_w || issue_cop2_w || issue_cop3_w))
+    // GTE register moves can follow a load / store at once, GTE commands wait
+    if ((pipe_load_x_w || pipe_store_x_w) && (issue_mul_w || issue_div_w || issue_cop0_w || issue_cop1_w ||
+        (issue_cop2_w && !((fetch_instr_i[31:26] == 6'h12) && !fetch_instr_i[25])) || issue_cop3_w))
         scoreboard_r = 32'hFFFFFFFF;
 
     // A pending DMA stops new issue, not the X/M/WB stages. In-flight load

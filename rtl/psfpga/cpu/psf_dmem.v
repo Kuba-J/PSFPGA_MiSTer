@@ -260,14 +260,14 @@ localparam [3:0] RAM_RD_MIN = `RAM_RD_MIN_OVR;
 `else
 localparam [3:0] RAM_RD_MIN = 4'd3;
 `endif
-// Internal I/O read (1F801xxx): the PS1 CPU stalls on a bus read for a fixed
-// time (PSX_MiSTer memorymux IDLE->BUSREADREQUEST->BUSREAD). iomux returns the
-// data 2 cycles after the request is accepted; it is held here until IO_RD_MIN
-// cycles have passed, so a load costs 5 cycles as on hardware (DMA tests:
-// EMPTY 11, SETUP 18/22).
-localparam [3:0] IO_RD_MIN = 4'd5;
+// Internal I/O read: wait for the register, then a fixed time.
+// CD-ROM and SPU use IO_RD_MIN.
+localparam [3:0] IO_RD_MIN  = 4'd5;
+localparam [5:0] IO_RD_POST = 6'd2;
 wire      rd_is_ram_w = req_w[69];
 wire      rd_is_io_w  = (req_w[28:12] == 17'h1F801);
+wire      rd_is_ext_w = rd_is_io_w && ((req_w[11:4] == 8'h80) || (req_w[11:10] == 2'b11));
+wire      rd_is_int_w = rd_is_io_w && !rd_is_ext_w;
 // BIOS ROM data read (1FC00000-1FC7FFFF): the console reads the 8 bit BIOS ROM; PSX_MiSTer waits
 // 1 / 9 / 25 cycles for an 8 / 16 / 32 bit read after the memory answered (+5 as a RAM read).
 wire      rd_is_bios_w = (req_w[28:19] == 10'h3F8);
@@ -295,10 +295,15 @@ begin
     begin
         rd_ram_pend_q <= 1'b1;
         rd_lat_q      <= 6'd1;
-        rd_min_q      <= rd_is_io_w ? {2'd0, IO_RD_MIN} : rd_is_bios_w ? bios_rd_min_w : {2'd0, RAM_RD_MIN};
+        rd_min_q      <= rd_is_int_w ? 6'd63 : rd_is_io_w ? {2'd0, IO_RD_MIN} : rd_is_bios_w ? bios_rd_min_w : {2'd0, RAM_RD_MIN};
     end
     else if (rd_ram_pend_q && !rd_lat_ok_w)
+    begin
         rd_lat_q <= rd_lat_q + 6'd1;
+        // register answered
+        if (axi_rvalid_i && rd_min_q == 6'd63)
+            rd_min_q <= rd_lat_q + IO_RD_POST;
+    end
 
     if (axi_rvalid_i && !rd_lat_ok_w)
     begin

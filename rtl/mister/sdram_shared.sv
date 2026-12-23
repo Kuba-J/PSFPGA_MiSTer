@@ -93,6 +93,8 @@ localparam S_IDLE = 2'd0, S_WDATA = 2'd1, S_RDATA = 2'd2, S_RDRAIN = 2'd3;
 reg  [1:0] state = S_IDLE;
 
 reg  [1:0] req_t = 2'b00;      // per slot request toggle
+reg        wl_pend = 1'b0;     // write taken during a read, data still to come
+reg        wl_slot;
 wire [1:0] ack_t;              // clk3x: per slot done toggle
 reg        wp = 1'b0;          // slot for the next request
 // All buffers as registers (ramstyle logic): they are written in one clock domain and read
@@ -103,44 +105,66 @@ reg        wp = 1'b0;          // slot for the next request
 (* ramstyle = "logic" *) reg        s_wr   [0:1];
 // Buffer sizes follow the masters of main RAM: writes at most 4 beats (DMA bridge, CPU data: 1),
 // reads at most 8 beats (DMA: 8, I-cache refill: 4, CPU data: 1). Larger bursts are not supported.
-(* ramstyle = "logic" *) reg [31:0] wbuf   [0:7];       // {slot, beat[1:0]}
-(* ramstyle = "logic" *) reg  [3:0] wstb   [0:7];
+// written on clk_axi, read on clk3x after the request toggle
+(* ramstyle = "MLAB, no_rw_check" *) reg [31:0] wbuf   [0:7];       // {slot, beat[1:0]}
+(* ramstyle = "MLAB, no_rw_check" *) reg  [3:0] wstb   [0:7];
 reg  [3:0] widx;
 // Write metadata travels with the existing slot payload/toggle. Zero means
 // no byte enabled; 1..32 is the number of halfwords through the last enabled one.
 (* ramstyle = "logic" *) reg [5:0] s_hwcount [0:1];
 
-wire [1:0] rtag;               // clk3x: {slot, toggle} of the read the count belongs to
-wire [4:0] rcount;             // clk3x: read words available
+wire [1:0] rtag;               // clk3x: read toggle per slot
+wire [9:0] rcount;             // clk3x: words ready per slot
 wire [31:0] rword;             // clk3x rbuf[ridx]
 reg  [4:0] ridx;
 reg        rd_slot;
 reg  [3:0] ax_rn;
+// a second read can wait in the other slot
+reg        nx_pend = 1'b0;
+reg        nx_slot;
+reg  [3:0] nx_rn;
+reg  [3:0] nx_id;
+reg  [3:0] cur_id;              // id of the read being handed over
 
 reg        rvalid_q = 0, rlast_q;
 reg [31:0] rdata_q;
 
 reg  [1:0] ack_q = 2'b00;
 always @(posedge clk_axi) ack_q <= ack_t;
-wire slot_free = (req_t[wp] == ack_q[wp]);
-wire take      = !rst_axi & (state == S_IDLE) & slot_free & (~axi_bvalid_o | axi_bready_i);
+// do not reuse a read slot until all its words are out
+wire slot_free = (req_t[wp] == ack_q[wp]) && !((state == S_RDATA) && (rd_slot == wp));
+wire take      = !rst_axi & (state == S_IDLE) & !nx_pend & !wl_pend & slot_free & (~axi_bvalid_o | axi_bready_i);
+wire take_rd2  = !rst_axi & ((state == S_RDATA) | (state == S_RDRAIN)) & !nx_pend & !wl_pend & slot_free & ~axi_awvalid_i;
+// a CPU write can be taken during a read, order is kept
+wire take_wr1  = !rst_axi & ((state == S_RDATA) | (state == S_RDRAIN)) & !nx_pend & !wl_pend & slot_free &
+                 (~axi_bvalid_o | axi_bready_i) & axi_awvalid_i & (axi_awlen_i[3:0] == 4'd0);
 
-assign axi_awready_o = take;
-assign axi_wready_o  = !rst_axi & ((state == S_WDATA) | (take & axi_awvalid_i));          // in S_IDLE only together with its AW (ram_split)
-assign axi_arready_o = take & ~axi_awvalid_i;
+assign axi_awready_o = take | take_wr1;
+assign axi_wready_o  = !rst_axi & ((state == S_WDATA) | (take & axi_awvalid_i) | take_wr1 | wl_pend);   // in S_IDLE only together with its AW (ram_split)
+assign axi_arready_o = (take & ~axi_awvalid_i) | take_rd2;
 assign axi_rvalid_o  = rvalid_q;
 assign axi_rdata_o   = rdata_q;
 assign axi_rlast_o   = rlast_q;
 
 // read data: registered in clk1x (only a 16:1 word mux on the clk3x -> clk1x path)
-wire rd_mine  = (state == S_RDATA) && (rtag == {rd_slot, req_t[rd_slot]}) && (!rvalid_q || axi_rready_i);
-wire can_load = rd_mine && (rcount > ridx);
+wire [4:0] rcount_cur = rd_slot ? rcount[9:5] : rcount[4:0];
+wire rd_mine  = (state == S_RDATA) && (rtag[rd_slot] == req_t[rd_slot]) && (!rvalid_q || axi_rready_i);
+wire can_load = rd_mine && (rcount_cur > ridx);
 // bypass: the word whose upper half is in the SDRAM input register right now (clk3x cycle that
 // ends on this clk1x edge) is taken directly, one clk1x earlier than through rbuf / rcount
 wire        byp_v;             // clk3x: dq_reg holds the upper half of word byp_w, lo_half the lower
 wire  [3:0] byp_w;
 wire [31:0] byp_d;
-wire can_byp  = rd_mine && byp_v && (byp_w == ridx[3:0]) && !ridx[4];
+wire        byp_s;             // clk3x: slot being read
+wire can_byp  = rd_mine && byp_v && (byp_s == rd_slot) && (byp_w == ridx[3:0]) && !ridx[4];
+
+// write word taken now
+wire       wb_we = axi_wvalid_i & axi_wready_o;
+wire [2:0] wb_wa = (state == S_WDATA) ? {wp, widx[1:0]} : wl_pend ? {wl_slot, 2'd0} : {wp, 2'd0};
+always @(posedge clk_axi) if (wb_we) begin
+	wbuf[wb_wa] <= axi_wdata_i;
+	wstb[wb_wa] <= axi_wstrb_i;
+end
 
 always @(posedge clk_axi) begin
 	if (rst_axi) begin
@@ -151,19 +175,54 @@ always @(posedge clk_axi) begin
 	end else begin
 		if (rvalid_q && axi_rready_i) rvalid_q <= 1'b0;
 		if (axi_bvalid_o && axi_bready_i) axi_bvalid_o <= 1'b0;
+		if (take_wr1) begin
+			s_addr[wp]    <= axi_awaddr_i[20:0];
+			s_n[wp]       <= 4'd0;
+			s_wr[wp]      <= 1'b1;
+			axi_bid_o     <= axi_awid_i;
+			wp            <= ~wp;
+			if (axi_wvalid_i) begin
+				s_hwcount[wp]    <= (|axi_wstrb_i[3:2]) ? 6'd2 : (|axi_wstrb_i[1:0]) ? 6'd1 : 6'd0;
+				req_t[wp]        <= ~req_t[wp];
+				axi_bvalid_o     <= 1'b1;
+			end else begin
+				wl_pend <= 1'b1;
+				wl_slot <= wp;
+			end
+		end
+		if (wl_pend && axi_wvalid_i) begin
+			s_hwcount[wl_slot]    <= (|axi_wstrb_i[3:2]) ? 6'd2 : (|axi_wstrb_i[1:0]) ? 6'd1 : 6'd0;
+			req_t[wl_slot]        <= ~req_t[wl_slot];
+			axi_bvalid_o          <= 1'b1;
+			wl_pend               <= 1'b0;
+		end
+		if (take_rd2 && axi_arvalid_i) begin
+			s_addr[wp] <= axi_araddr_i[20:0];
+			s_n[wp]    <= axi_arlen_i[3:0];
+			s_wr[wp]   <= 1'b0;
+			req_t[wp]  <= ~req_t[wp];
+			wp         <= ~wp;
+			nx_pend    <= 1'b1;
+			nx_slot    <= wp;
+			nx_rn      <= axi_arlen_i[3:0];
+			nx_id      <= axi_arid_i;
+		end
 		case (state)
 			S_IDLE: begin
-				if (take && axi_awvalid_i) begin
+				if (nx_pend) begin
+					rd_slot   <= nx_slot;
+					ax_rn     <= nx_rn;
+					cur_id    <= nx_id;
+					ridx      <= 5'd0;
+					nx_pend   <= 1'b0;
+					state     <= S_RDATA;
+				end else if (take && axi_awvalid_i) begin
 					s_addr[wp] <= axi_awaddr_i[20:0];
 					s_n[wp]    <= axi_awlen_i[3:0];
 					s_wr[wp]   <= 1'b1;
 					s_hwcount[wp] <= axi_wvalid_i ?
 					    ((|axi_wstrb_i[3:2]) ? 6'd2 : (|axi_wstrb_i[1:0]) ? 6'd1 : 6'd0) : 6'd0;
 					axi_bid_o  <= axi_awid_i;
-					if (axi_wvalid_i) begin
-						wbuf[{wp, 2'd0}] <= axi_wdata_i;
-						wstb[{wp, 2'd0}] <= axi_wstrb_i;
-					end
 					if (axi_wvalid_i && axi_wlast_i) begin        // single beat write in one clock
 						req_t[wp]    <= ~req_t[wp];
 						wp           <= ~wp;
@@ -177,7 +236,7 @@ always @(posedge clk_axi) begin
 					s_n[wp]    <= axi_arlen_i[3:0];
 					s_wr[wp]   <= 1'b0;
 					ax_rn      <= axi_arlen_i[3:0];
-					axi_rid_o  <= axi_arid_i;
+					cur_id     <= axi_arid_i;
 					rd_slot    <= wp;
 					ridx       <= 5'd0;
 					req_t[wp]  <= ~req_t[wp];
@@ -186,8 +245,6 @@ always @(posedge clk_axi) begin
 				end
 			end
 			S_WDATA: if (axi_wvalid_i) begin
-				wbuf[{wp, widx[1:0]}] <= axi_wdata_i;
-				wstb[{wp, widx[1:0]}] <= axi_wstrb_i;
 				// Accepted beats are in order; an all-zero strobe leaves the last
 				// enabled halfword unchanged. Include the final beat before publishing.
 				if (|axi_wstrb_i[3:2]) s_hwcount[wp] <= {1'b0, widx, 1'b0} + 6'd2;
@@ -204,10 +261,28 @@ always @(posedge clk_axi) begin
 				rdata_q  <= can_byp ? byp_d : rword;
 				rlast_q  <= (ridx[3:0] == ax_rn);
 				rvalid_q <= 1'b1;
+				axi_rid_o <= cur_id;
 				ridx     <= ridx + 1'd1;
-				if (ridx[3:0] == ax_rn) state <= S_RDRAIN;
+				if (ridx[3:0] == ax_rn) begin
+					if (nx_pend) begin            // go straight on with the waiting read
+						rd_slot <= nx_slot;
+						ax_rn   <= nx_rn;
+						cur_id  <= nx_id;
+						ridx    <= 5'd0;
+						nx_pend <= 1'b0;
+					end else state <= S_RDRAIN;
+				end
 			end
-			S_RDRAIN: if (!rvalid_q || axi_rready_i) state <= S_IDLE;
+			S_RDRAIN: if (!rvalid_q || axi_rready_i) begin
+				if (nx_pend) begin
+					rd_slot   <= nx_slot;
+					ax_rn     <= nx_rn;
+					cur_id    <= nx_id;
+					ridx      <= 5'd0;
+					nx_pend   <= 1'b0;
+					state     <= S_RDATA;
+				end else state <= S_IDLE;
+			end
 			default: state <= S_IDLE;
 		endcase
 	end
@@ -334,14 +409,18 @@ reg        cur = 1'b0;          // slot being executed
 
 reg  [1:0] ack_r = 0;
 assign     ack_t = ack_r;
-reg  [4:0] rcount_r = 0;
+reg  [4:0] rcount_r [0:1];
 reg  [1:0] rtag_r = 0;
-assign     rcount = rcount_r;
+initial begin rcount_r[0] = 5'd0; rcount_r[1] = 5'd0; end
+assign     rcount = {rcount_r[1], rcount_r[0]};
 assign     rtag   = rtag_r;
-(* ramstyle = "logic" *) reg [31:0] rbuf [0:7];
+// rb_ld holds the newest word, MLAB gives the older ones
+(* ramstyle = "MLAB, no_rw_check" *) reg [31:0] rbuf [0:15];     // {slot, word}
+reg  [3:0] rb_li;
+reg [31:0] rb_ld;
 // Retiming of the buffered (not bypassed) read path, as axi32_sdram.sv.
 reg [31:0] rword_hold;
-always @(negedge clk3x) rword_hold <= rbuf[ridx[2:0]];
+always @(negedge clk3x) rword_hold <= ({rd_slot, ridx[2:0]} == rb_li) ? rb_ld : rbuf[{rd_slot, ridx[2:0]}];
 assign rword = rword_hold;
 reg        op_wr;
 reg  [5:0] cap;                 // halfwords captured
@@ -350,6 +429,7 @@ reg [15:0] lo_half;
 assign     byp_v = rd_pipe[3] & cap[0] & ~op_wr;
 assign     byp_w = cap[4:1];
 assign     byp_d = {dq_reg, lo_half};
+assign     byp_s = cur;
 
 reg  [3:0] busy      = 0;          // CPU bank: clocks until the next CPU ACTIVE (tRP)
 localparam P_IDLE = 3'd0, P_RCD = 3'd1, P_RD = 3'd2, P_RDTAIL = 3'd3, P_WR = 3'd4, P_WRTAIL = 3'd5,
@@ -409,7 +489,8 @@ wire cpu_rd_ok  = cpu_cmd_ok && !(sp_near && sp_wr && (sp >= 4'd1 && sp <= 4'd4)
 wire cpu_wr_ok  = cpu_cmd_ok && !(sp_near && !sp_wr && (sp >= 4'd5 && sp <= 4'd8));
 wire cpu_act_ok = cpu_cmd_ok && !(spu_near && sk == 3'd1) && !go_rd && !go_wr && (busy == 0) && (ref_busy == 0);
 wire cpu_req    = (t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]));
-wire ref_hold   = ref_pending && ref_window;          // refresh wanted: no new CPU transaction
+// requests go before refresh until 8 are owed
+wire ref_hold   = ref_window && ref_pending && (!cpu_req || ref_owed[3]);
 wire start_refresh = init_done && ref_hold && (phase == P_IDLE) && !tdone && (busy == 0) && !cpu_open &&
                      spu_busy_zero && !sop_rd && !sop_wr && (ref_busy == 0) && !spu_edge && !spu_near && (sp >= 4'd10) &&
                      !go_rd && !go_wr && !sample && wq_empty;
@@ -459,8 +540,10 @@ always @(posedge clk3x) begin
 	if (rd_pipe[3]) begin
 		if (!cap[0]) lo_half <= dq_reg;
 		else begin
-			rbuf[cap[3:1]] <= {dq_reg, lo_half};
-			rcount_r       <= cap[5:1] + 1'd1;
+			rbuf[{cur, cap[3:1]}] <= {dq_reg, lo_half};
+			rb_li                 <= {cur, cap[3:1]};
+			rb_ld                 <= {dq_reg, lo_half};
+			rcount_r[cur]         <= cap[5:1] + 1'd1;
 		end
 		cap <= cap + 1'd1;
 	end
@@ -593,8 +676,8 @@ always @(posedge clk3x) begin
 					col      <= 6'd0;
 					ncol     <= s_wr[rp] ? write_hwcount : ({1'b0, s_n[rp], 1'b1} + 6'd1);
 					rd_n     <= {1'b0, s_n[rp], 1'b1} + 6'd1;
-					rtag_r   <= {rp, ~seen[rp]};
-					rcount_r <= 5'd0;
+					rtag_r[rp]   <= ~seen[rp];
+					rcount_r[rp] <= 5'd0;
 					cap      <= 6'd0;
 					col_a    <= nadr[8:0];
 					wl_use   <= 1'b0;
@@ -647,9 +730,12 @@ always @(posedge clk3x) begin
 				wrc      <= 2'd0;
 				col      <= col + 1'd1;
 				col_a    <= col_a + 1'd1;
+				// Long write: free the slot two halfwords early, so the next burst comes without a gap.
+				// They are in word 2 or 3, new data gets there only later.
+				if ((ncol >= 6'd5) && (col == ncol - 6'd3)) ack_r[cur] <= ~ack_r[cur];
 				if (col == ncol - 1'd1) begin
 					phase <= P_IDLE;
-					if (!wl_use) tdone <= 1'b1;
+					if (!wl_use && (ncol < 6'd5)) tdone <= 1'b1;
 				end
 			end
 			P_CLR: if (cpu_wr_ok) begin

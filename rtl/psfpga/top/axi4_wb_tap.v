@@ -45,6 +45,10 @@ module axi4_wb_tap
      input           clk_i
     ,input           rst_i
     ,input           inhibit_i
+    ,output          inhibit_now_o   // bus is free, inhibit_o comes next cycle
+    ,input           gpu_hold_i      // device still has DMA words to take:
+    ,input           mdec_hold_i     // CPU access to it waits
+    ,input           spu_hold_i
     ,input           mem_hold_i      // hold new RAM (non wishbone) accesses, I/O still passes
     ,output          inhibit_o
     ,input           inport_awvalid_i
@@ -152,13 +156,22 @@ else
 //-----------------------------------------------------------------
 reg inhibit_q;
 assign inhibit_o = inhibit_q;
+wire wr_part_w;                 // only address or only data taken so far
+// Never take back a request the arbiter has already seen, or it hangs.
+reg  ar_shown_q;
+reg  aw_shown_q;
+wire rd_busy_w;                 // CPU read in progress
+wire wr_busy_w;                 // CPU I/O write in progress
+// DMA goes before a new CPU access
+wire bus_free_w = !wr_part_w && !rd_busy_w && !wr_busy_w && !ar_shown_q && !aw_shown_q;
+assign inhibit_now_o = inhibit_i && !inhibit_q && bus_free_w;
 
 always @ (posedge clk_i )
 if (rst_i)
     inhibit_q <= 1'b0;
 else if (!inhibit_i)
     inhibit_q <= 1'b0;
-else if ((!inport_arvalid_i || inport_arready_o) && (!mid_write_r))
+else if (bus_free_w)
     inhibit_q <= inhibit_i;
 
 //-----------------------------------------------------------------
@@ -210,8 +223,23 @@ begin
     end
 end
 
-wire read_accept_w       = ((read_port_q == read_port_r && read_pending_q != 4'hF) || (read_pending_q == 4'h0) && ~write_in_prog_w) && ~inhibit_q &&
-                           ~(mem_hold_i & ~read_port_r);
+// CPU access to GPU / MDEC / SPU while it still has DMA words to take
+wire rd_dev_hold_w = read_port_r  & ((gpu_hold_i  & (inport_araddr_i[11:4] == 8'h81)) |
+                                     (mdec_hold_i & (inport_araddr_i[11:4] == 8'h82)) |
+                                     (spu_hold_i  & (inport_araddr_i[11:10] == 2'b11)));
+wire wr_dev_hold_w = write_port_r & ~wr_part_w &
+                                    ((gpu_hold_i  & (inport_awaddr_i[11:4] == 8'h81)) |
+                                     (mdec_hold_i & (inport_awaddr_i[11:4] == 8'h82)) |
+                                     (spu_hold_i  & (inport_awaddr_i[11:10] == 2'b11)));
+
+wire read_accept_w       = ((read_port_q == read_port_r && read_pending_q != 4'hF) || (read_pending_q == 4'h0) && ~write_in_prog_w) &&
+                           (ar_shown_q || (~inhibit_q && ~inhibit_i && ~wr_busy_w && ~(mem_hold_i & ~read_port_r) && ~rd_dev_hold_w));
+
+always @ (posedge clk_i )
+if (rst_i)
+    ar_shown_q <= 1'b0;
+else
+    ar_shown_q <= outport_arvalid_o && !outport_arready_i;
 
 assign outport_arvalid_o = inport_arvalid_i & read_accept_w & ~read_port_r;
 assign outport_araddr_o  = {inport_araddr_i[31:2], 2'b0};
@@ -301,6 +329,9 @@ else if (inport_wvalid_i && inport_wready_o)
     wlast_q <= inport_wlast_i;
 
 assign write_in_prog_w = inport_awvalid_i || awvalid_q || inport_wvalid_i || wvalid_q;
+// finish a half-taken write first
+assign wr_part_w = awvalid_q || wvalid_q;
+assign rd_busy_w = (read_pending_q != 4'h0);
 
 //-----------------------------------------------------------------
 // AXI: Write
@@ -310,6 +341,9 @@ reg [3:0] write_pending_r;
 reg [3:0] awid_q;
 reg       write_port_q;
 reg       write_port_r;
+
+// Finish an I/O write before a DMA or a CPU read. RAM writes are already in order.
+assign wr_busy_w = (write_pending_q != 4'h0) && write_port_q;
 
 always @ *
 begin    
@@ -355,15 +389,21 @@ begin
     end
 end
 
-wire write_accept_w      = ((write_port_q == write_port_r && write_pending_q != 4'hF) || (write_pending_q == 4'h0)) && ~inhibit_q &&
-                           ~(mem_hold_i & ~write_port_r);
+wire write_accept_w      = ((write_port_q == write_port_r && write_pending_q != 4'hF) || (write_pending_q == 4'h0)) &&
+                           (aw_shown_q || (~inhibit_q && ~(inhibit_i & ~wr_part_w) && ~(mem_hold_i & ~write_port_r) && ~wr_dev_hold_w));
+
+always @ (posedge clk_i )
+if (rst_i)
+    aw_shown_q <= 1'b0;
+else
+    aw_shown_q <= outport_awvalid_o && !outport_awready_i;
 
 assign outport_awvalid_o = inport_awvalid_i & ~awvalid_q & write_accept_w & ~write_port_r;
 assign outport_awaddr_o  = {inport_awaddr_i[31:2], 2'b0};
 assign outport_awid_o    = inport_awid_i;
 assign outport_awlen_o   = inport_awlen_i;
 assign outport_awburst_o = inport_awburst_i;
-assign outport_wvalid_o  = inport_wvalid_i & ~wvalid_q & (inport_awvalid_i || awvalid_q) & ~write_port_r;
+assign outport_wvalid_o  = inport_wvalid_i & ~wvalid_q & (inport_awvalid_i || awvalid_q) & ~write_port_r & write_accept_w;
 assign outport_wdata_o   = inport_wdata_i;
 assign outport_wstrb_o   = inport_wstrb_i;
 assign outport_wlast_o   = inport_wlast_i;

@@ -435,6 +435,8 @@ wire           cpu_d_mem_arready_w;
 wire           cpu_inhibit_w;
 wire           cd3_rd_w;
 wire           cpu_paused_w;
+wire           cpu_pause_now_w;
+wire           dma_gpu_hold_w, dma_mdec_hold_w, dma_spu_hold_w;
 wire           cpu_drain_idle_w;
 reg            cpu_dma_hold_q;
 wire           cpu_dma_hold_w = cpu_inhibit_w || cpu_dma_hold_q || cpu_paused_w;
@@ -706,7 +708,8 @@ assign mdec_p2m_data_w = mdec_p2m_data_i;
 // instruction issue. A presented/accepted AR must still finish.
 reg  cpu_i_ar_presented_q;
 reg  cpu_i_read_pending_q;
-wire cpu_i_ar_hold_w = (dma_ram_wr_busy_w || cpu_dma_hold_w) && !cpu_i_ar_presented_q;
+// during a DMA the CPU runs from cache, a cache miss waits
+wire cpu_i_ar_hold_w = (dma_ram_wr_busy_w || cpu_inhibit_w || cpu_paused_w) && !cpu_i_ar_presented_q;
 wire cpu_dma_grant_w = cpu_inhibit_w && cpu_drain_idle_w &&
                        !cpu_i_ar_presented_q && !cpu_i_read_pending_q;
 
@@ -1072,10 +1075,18 @@ u_cdrom_conv
 psf_dma_bridge
 #(
      .AXI_ID(0)
+`ifdef PSF_RAM_SDRAM1
+    ,.RD_BURST(8)        // single SDRAM
+`else
+    ,.RD_BURST(16)       // dual SDRAM / DDR
+`endif
 )
 u_dma
 (
-     .cpu_paused_i(cpu_paused_w)
+     // DMA also waits for a cache refill
+     .cpu_paused_i(cpu_paused_w && !cpu_i_ar_presented_q && !cpu_i_read_pending_q)
+    ,.cpu_pause_now_i(cpu_pause_now_w && !cpu_i_ar_presented_q && !cpu_i_read_pending_q)
+    ,.cpu_ram_wr_i(cpu_d_mem_awvalid_w & cpu_d_mem_awready_w)
     ,.mc_spu_delay_i(mc_spu_delay_w)
     ,.mc_cdrom_delay_i(mc_cdrom_delay_w)
     ,.mc_com_delay_i(mc_com_delay_w)
@@ -1132,6 +1143,9 @@ u_dma
     ,.irq_o(irq_dma_w)
     ,.cpu_inhibit_o(cpu_inhibit_w)
     ,.ram_wr_busy_o(dma_ram_wr_busy_w)
+    ,.gpu_hold_o(dma_gpu_hold_w)
+    ,.mdec_hold_o(dma_mdec_hold_w)
+    ,.spu_hold_o(dma_spu_hold_w)
     ,.cd3_rd_o(cd3_rd_w)
     ,.cd3_data_i(cdrom_p2m_data_w[7:0])
     ,.cd3_awvalid_o(dbg_axi_awvalid_w), .cd3_awaddr_o(dbg_axi_awaddr_w), .cd3_awid_o(dbg_axi_awid_w), .cd3_awlen_o(dbg_axi_awlen_w)
@@ -1776,9 +1790,13 @@ u_io_tap
      .clk_i(clk_i)
     ,.rst_i(rst_i)
     // Block the bus only AFTER older CPU instructions and transactions drain.
-    ,.inhibit_i(cpu_dma_grant_w)
+    ,.inhibit_i(cpu_inhibit_w)
     ,.mem_hold_i(dma_ram_wr_busy_w)
     ,.inhibit_o(cpu_paused_w)
+    ,.inhibit_now_o(cpu_pause_now_w)
+    ,.gpu_hold_i(dma_gpu_hold_w)
+    ,.mdec_hold_i(dma_mdec_hold_w)
+    ,.spu_hold_i(dma_spu_hold_w)
     ,.inport_awvalid_i(cpu_d_awvalid_w)
     ,.inport_awaddr_i(cpu_d_awaddr_w)
     ,.inport_awid_i(cpu_d_awid_w)
@@ -1859,7 +1877,7 @@ u_cpu
     // Inputs
      .clk_i(clk_i)
     ,.rst_i(rst_cpu_w)
-    ,.dma_hold_i(cpu_dma_hold_w)
+    ,.dma_hold_i(1'b0)
     ,.drain_idle_o(cpu_drain_idle_w)
     ,.mem_d_awready_i(cpu_d_awready_w)
     ,.mem_d_wready_i(cpu_d_wready_w)
