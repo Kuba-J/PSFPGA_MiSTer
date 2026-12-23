@@ -400,7 +400,7 @@ wire       direct_write = take_wr && wq_empty;
 wire       pop_write    = take_wr && !wq_empty;
 wire       push_write   = init_done && new_wr && !direct_write;   // writes before the SDRAM init are dropped
 wire       spu_act_now  = (go_rd || go_wr) && ((sample_d1 && !cpu_act_s) || sample_d2);
-wire       spu_cmd2     = (sop_rd || sop_wr) && (sop_cd == 3'd1);     // SPU READ / WRITE on this edge
+reg        spu_cmd2     = 0;        // SPU READ / WRITE on this edge (registered: short path to the pins)
 wire       spu_edge     = spu_act_now || spu_cmd2;                     // SPU owns the command bus
 
 // ------------------------------------------------------------------ CPU (bank 1)
@@ -471,7 +471,10 @@ wire [31:0] cdat   = wl_use ? wl_d : wbuf[{cur, beat_c[1:0]}];
 wire [1:0]  hstb   = col[0] ? cstb[3:2] : cstb[1:0];
 wire [15:0] hnew   = col[0] ? cdat[31:16] : cdat[15:0];
 wire        n_single = s_wr[rp] && (s_n[rp] == 4'd0);   // single word write
-wire        n_hit    = cpu_open && (cpu_row == nadr[19:9]);
+// both slots are compared, rp only selects (timing)
+wire        n_hit0   = (cpu_row == s_addr[0][20:10]);
+wire        n_hit1   = (cpu_row == s_addr[1][20:10]);
+wire        n_hit    = cpu_open && (rp ? n_hit1 : n_hit0);
 wire        pre_ok   = cpu_open && (ras >= 4'd4) && (wrc >= 2'd1) && cpu_cmd_ok;   // tRAS, tWR
 
 // command slot rules for the CPU on this edge (sp = edges since the SPU request was taken on the
@@ -525,6 +528,7 @@ always @(posedge clk3x) begin
 	if (sk != 3'd7)    sk       <= sk + 1'd1;
 	if (sp != 4'hF)    sp       <= sp + 1'd1;
 	if (sop_cd != 0)   sop_cd   <= sop_cd - 1'd1;
+	spu_cmd2 <= (sop_rd || sop_wr) && (sop_cd == 3'd2);
 	if (ras != 4'hF) ras <= ras + 1'd1;
 	if (wrc != 2'd3) wrc <= wrc + 1'd1;
 
@@ -791,6 +795,7 @@ always @(posedge clk3x) begin
 		$fatal(1, "SDRAM shared: ACTIVE on consecutive clocks (tRRD)");
 	if (init_done && (go_rd || go_wr) && !sample_d1 && !sample_d2)
 		$fatal(1, "SDRAM shared: SPU access not started 2 edges after the sampling edge");
+	if (spu_cmd2 != ((sop_rd || sop_wr) && (sop_cd == 3'd1))) $fatal(1, "SDRAM shared: spu_cmd2 out of step");
 	if (spu_cmd2 && sop_rd && sp != 4'd4) $fatal(1, "SDRAM shared: SPU READ not on S+4");
 	if (spu_cmd2 && sop_wr && sp != 4'd5) $fatal(1, "SDRAM shared: SPU WRITE not on S+5");
 	if (take_rd && !spu_free)

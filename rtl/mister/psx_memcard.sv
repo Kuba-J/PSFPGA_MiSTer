@@ -63,8 +63,24 @@ module psx_memcard #(parameter [27:0] BASE = 28'h3480000, parameter ACK_DELAY = 
 assign c_be    = 8'hFF;
 assign c_burst = 8'd1;
 
-// sector buffer, 16 x 64 bit (registers)
-reg [63:0] sec [0:15];
+// sector buffer, 16 x 64 bit in MLAB, one memory per byte. The serial side and the DDR engine
+// never use it at the same time (the ACK waits for the engine), so one port each way is enough.
+reg         sw_we = 0;            // byte from the serial side
+reg   [6:0] sw_a;
+reg   [7:0] sw_d;
+wire        sf_we;                // word from DDR
+reg   [3:0] beat;
+wire  [3:0] sec_ra;
+wire [63:0] sec_w;
+genvar g;
+generate for (g = 0; g < 8; g = g + 1) begin : g_sec
+	(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] m [0:15];
+	wire       we = sf_we || (sw_we && (sw_a[2:0] == g[2:0]));
+	wire [3:0] wa = sf_we ? beat : sw_a[6:3];
+	wire [7:0] wd = sf_we ? c_dout[g*8 +: 8] : sw_d;
+	always @(posedge clk) if (we) m[wa] <= wd;
+	assign sec_w[g*8 +: 8] = m[sec_ra];
+end endgenerate
 
 // =============================================================================== serial protocol
 localparam [4:0]
@@ -105,7 +121,6 @@ reg        rd_tgl = 0, wr_tgl = 0;        // sector requests to the engine
 reg  [1:0] any_write = 0;
 
 wire [7:0] rx_byte  = {cmd, rx[7:1]};
-wire [63:0] sec_w   = sec[idx[6:3]];
 wire [7:0] sec_byte = sec_w[{idx[2:0], 3'b000} +: 8];
 
 always @* begin
@@ -140,8 +155,9 @@ localparam [4:0]
 	E_SRQ = 10, E_SRW = 11, E_SWA = 12, E_SSD = 13;           // save  DDR -> file
 reg  [4:0] es = E_IDLE;
 reg  [4:0] ret = E_IDLE;   // where a sector operation returns to (load/save resume)
-reg  [3:0] beat;
 wire sec_pending;
+assign sec_ra = (es == E_SWR) ? beat : idx[6:3];
+assign sf_we  = (es == E_SRDW) && c_dout_ready;
 wire sector_busy = sec_pending || es == E_SRD || es == E_SRDW || es == E_SWR;
 assign sector_urgent = sector_busy;
 
@@ -152,8 +168,7 @@ always @(posedge clk) begin
 	for (integer k = 0; k < 2; k = k + 1)
 		if (reset || !available[k]) fresh[k] <= 1'b1;
 
-	// sector buffer fill from DDR (engine)
-	if (es == E_SRDW && c_dout_ready) sec[beat] <= c_dout;
+	sw_we <= 1'b0;
 
 	if (reset || !selected) begin
 		bitcnt   <= 3'd0;
@@ -221,7 +236,7 @@ always @(posedge clk) begin
 					WADDR1:  begin state <= WADDR2; card_addr[9:8] <= rx_byte[1:0]; addr_valid <= (rx_byte[7:2] == 6'd0); end
 					WADDR2:  begin state <= WDATA;  card_addr[7:0] <= rx_byte; idx <= 7'd0; chk <= {6'd0, card_addr[9:8]} ^ rx_byte; end
 					WDATA:   begin
-					            sec[idx[6:3]][{idx[2:0], 3'b000} +: 8] <= rx_byte;
+					            sw_we <= 1'b1; sw_a <= idx; sw_d <= rx_byte;
 					            chk <= chk ^ rx_byte;
 					            idx <= idx + 1'd1;
 					            if (idx == 7'd127) state <= WCHK;
@@ -385,7 +400,7 @@ always @(posedge clk) begin
 
 		// ---- sector write: 16 single beats sec -> DDR
 		E_SWR: if (c_gnt) begin
-			if (!c_we) begin c_we <= 1'b1; c_din <= sec[beat]; end
+			if (!c_we) begin c_we <= 1'b1; c_din <= sec_w; end
 			else if (!c_busy) begin
 				c_we <= 1'b0;
 				if (beat == 4'd15) begin c_req <= 1'b0; es <= ret; end

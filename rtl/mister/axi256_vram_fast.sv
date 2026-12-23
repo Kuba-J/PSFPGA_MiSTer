@@ -59,8 +59,6 @@ assign axi_rresp_o = 2'b00;
 assign axi_rlast_o = 1'b1;
 
 reg [27:0] wr_addr [0:3];
-reg [255:0] wr_data [0:3];
-reg [31:0] wr_mask [0:3];
 reg [3:0] wr_id [0:3];
 reg [1:0] wr_head, wr_tail;
 reg [2:0] wr_count;
@@ -68,22 +66,36 @@ reg [3:0] b_count;
 reg [2:0] batch_count, lines_left;
 reg [3:0] batch_id;
 reg batch_write;
+reg [2:0] state;
+wire in_write = (state == 3'd2);     // WRITE_BEATS
+wire write_take;
 reg [1:0] beat;
 wire [1:0] head1 = wr_head + 2'd1;
 wire [1:0] head2 = wr_head + 2'd2;
 wire [1:0] head3 = wr_head + 2'd3;
 wire [1:0] beat_next = beat + 2'd1;
+// Write data and mask in MLAB, one memory per 64-bit beat. An entry is read at least two clocks
+// after it was written. Beat 0 is read for the first line (GNT_W) or for the next one.
+wire [1:0] rd_beat = in_write ? beat_next : 2'd0;
+wire [71:0] lane [0:3];
+genvar g;
+generate for (g = 0; g < 4; g = g + 1) begin : g_wr
+    (* ramstyle = "MLAB, no_rw_check" *) reg [71:0] m [0:3];
+    wire [1:0] ra = (g == 0 && in_write) ? head1 : wr_head;
+    always @(posedge clk_axi) if (write_take) m[wr_tail] <= {axi_wstrb_i[8*g +: 8], axi_wdata_i[64*g +: 64]};
+    assign lane[g] = m[ra];
+end endgenerate
+wire [71:0] wr_word = lane[rd_beat];
 
 localparam IDLE=3'd0, GNT_W=3'd1, WRITE_BEATS=3'd2,
            GNT_R=3'd3, READ_BEATS=3'd4, RELEASE=3'd5;
-reg [2:0] state;
 
 // Only the GPU connects to this port, so AW/W are always paired and IDs
 // remain constant. Guard the batch boundary anyway.
 wire room = !rst_axi && wr_count < 3'd4;
 assign axi_awready_o = room;
 assign axi_wready_o = room;
-wire write_take = room && axi_awvalid_i && axi_wvalid_i;
+assign write_take = room && axi_awvalid_i && axi_wvalid_i;
 wire write_pop = state == WRITE_BEATS && c_we && !c_busy && beat == 2'd3;
 wire b_take = axi_bvalid_o && axi_bready_i;
 assign axi_bvalid_o = b_count != 0;
@@ -116,8 +128,6 @@ always @(posedge clk_axi) begin
     end else begin
         if (write_take) begin
             wr_addr[wr_tail] <= (axi_awaddr_i[27:0] & ADDR_MASK) & 28'hFFFFFE0;
-            wr_data[wr_tail] <= axi_wdata_i;
-            wr_mask[wr_tail] <= axi_wstrb_i;
             wr_id[wr_tail] <= axi_awid_i;
             wr_tail <= wr_tail + 2'd1;
         end
@@ -153,8 +163,7 @@ always @(posedge clk_axi) begin
             end
             GNT_W: if (c_gnt) begin
                 beat <= 0;
-                c_din <= wr_data[wr_head][63:0];
-                c_be <= wr_mask[wr_head][7:0];
+                {c_be, c_din} <= wr_word;
                 c_we <= 1;
                 state <= WRITE_BEATS;
             end
@@ -167,13 +176,11 @@ always @(posedge clk_axi) begin
                     end else begin
                         lines_left <= lines_left - 3'd1;
                         beat <= 0;
-                        c_din <= wr_data[head1][63:0];
-                        c_be <= wr_mask[head1][7:0];
+                        {c_be, c_din} <= wr_word;
                     end
                 end else begin
                     beat <= beat_next;
-                    c_din <= wr_data[wr_head][64*beat_next +: 64];
-                    c_be <= wr_mask[wr_head][8*beat_next +: 8];
+                    {c_be, c_din} <= wr_word;
                 end
             end
             GNT_R: if (c_gnt) begin
