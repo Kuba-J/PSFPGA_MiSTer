@@ -25,6 +25,7 @@ module gpu_mem_addr_gen
     ,output [31:0]   addr_o
     ,output [3:0]    offset_o
     ,output [15:0]   mask_o
+    ,output [2:0]    ahead_o
     ,output          last_line_o
     ,output          last_o
     ,input           accept_i
@@ -223,6 +224,13 @@ assign addr_o      = {12'b0, cur_y_q[8:0], cur_x_q[9:4], 5'b0};
 
 // Pixel within the line (16 pixels per 32-byte line)
 assign offset_o    = cur_x_q[3:0];
+
+// Blocks still to come in this row (max 3, not past the VRAM edge), {right to left, count}
+wire [11:0] row_left_w  = req_incr_q ? (end_x_q[15:4] - cur_x_q[15:4]) : (cur_x_q[15:4] - start_x_q[15:4]);
+wire [5:0]  edge_left_w = req_incr_q ? ~cur_x_q[9:4] : cur_x_q[9:4];
+wire [1:0]  row_max_w   = (|row_left_w[11:2]) ? 2'd3 : row_left_w[1:0];
+wire [1:0]  edge_max_w  = (|edge_left_w[5:2]) ? 2'd3 : edge_left_w[1:0];
+assign ahead_o     = {~req_incr_q, (row_max_w < edge_max_w) ? row_max_w : edge_max_w};
 
 // Last x axis address, could go back to the start on another y value
 assign last_line_o = end_line_r;

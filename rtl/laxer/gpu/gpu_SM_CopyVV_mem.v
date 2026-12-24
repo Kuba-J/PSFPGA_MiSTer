@@ -60,7 +60,8 @@ module gpu_SM_CopyVV_mem
 
     input  [255:0]      i_dataIn,
     input               i_dataInValid,    
-    output [255:0]      o_dataOut
+    output [255:0]      o_dataOut,
+    output   [2:0]      o_ahead           // more blocks the cache should read along
 );
 
 // Delay acivate so that all signals are valid in the same cycle
@@ -112,6 +113,7 @@ u_core
     ,.gpu_sub_addr_o(o_subadr)
     ,.gpu_write_mask_o(o_writeMask)
     ,.gpu_data_out_o(o_dataOut)
+    ,.gpu_ahead_o(o_ahead)
     ,.gpu_busy_i(i_busy)
     ,.gpu_data_in_valid_i(i_dataInValid)
     ,.gpu_data_in_i(i_dataIn)    

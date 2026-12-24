@@ -90,6 +90,7 @@ module gpu_SM_render_mem(
 	output					o_active,
     output [1:0] o_timing_pixels,
     output o_timing_row,
+    output o_timing_texmiss,
 
 	// -------------------------------
 	//   Stencil Cache Write/Read
@@ -119,6 +120,7 @@ module gpu_SM_render_mem(
     output           		o_command,        		// 0 = do nothing, 1 Perform a read or write to memory.
     input            		i_busy,           		// Memory busy 1 => can not use.
     output   [1:0]   		o_commandSize,    		// 0 = 8 byte, 1 = 32 byte. (Support for write ?)
+    output   [2:0]   		o_ahead,          		// more blocks the cache should read along
     
     output           		o_write,          		// 0=READ / 1=WRITE 
     output [ 14:0]   		o_adr,            		// 1 MB memory splitted into 32768 block of 32 byte.
@@ -922,6 +924,11 @@ wire memoryTransaction= ((o_transitionType != TRANSITION_NONE) & saveLoadOnGoing
 wire requestNextPixel = (!missTC) & (!memoryTransaction);
 assign pausePipeline  = !requestNextPixel;	// Busy to write the BG/read BG/TEX$/CLUT$ memory access.
 
+// Background blocks this primitive still needs in the current row, so that they are read in one go
+wire       aheadR2L  = dir & !i_bIsRectCommand;
+wire [5:0] aheadLeft = aheadR2L ? (loadAdr[5:0] - minTriDAX0[9:4]) : (maxTriDAX1[9:4] - loadAdr[5:0]);
+wire [1:0] aheadNum  = i_bIsLineCommand ? 2'd0 : (|aheadLeft[5:2]) ? 2'd3 : aheadLeft[1:0];
+
 MemArbRender MemArbRender_instance(
 	.gpuClk							(i_clk),
 	.i_nRst							(work_nrst),
@@ -954,6 +961,7 @@ MemArbRender MemArbRender_instance(
 	
 	.loadBGBlock					(loadBGBuffer && !i_rstCmd),
 	.loadAdr						(loadAdr),
+	.loadAhead						({aheadR2L, aheadNum}),
 	.importBGBlockSingleClock		(importBGBlockSingleClock),
 	.importedBGBlock				(importedBGBlock),
 	
@@ -967,6 +975,7 @@ MemArbRender MemArbRender_instance(
 	.o_command						(o_command), 
 	.i_busy							(i_busy), 
 	.o_commandSize					(o_commandSize), 
+	.o_ahead						(o_ahead),
 
 	.o_write						(o_write), 
 	.o_adr							(o_adr), 
@@ -1439,6 +1448,7 @@ assign o_active					= (currWorkState != RENDER_WAIT);
 assign o_renderInactiveNextCycle= o_active && (nextWorkState == RENDER_WAIT);
 
 assign o_timing_pixels = i_rstCmd ? 2'd0 : timing_pixels_r;
+assign o_timing_texmiss = (updateTexCacheCompleteL || updateTexCacheCompleteR) && !i_rstCmd;
 assign o_timing_row = (o_timing_pixels != 0) && (!timing_row_seen || timing_last_y != pixelY);
 always @(posedge i_clk) begin
     if (!work_nrst || i_rstCmd || (|i_activateRender)) begin

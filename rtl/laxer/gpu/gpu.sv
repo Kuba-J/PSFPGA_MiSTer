@@ -59,6 +59,7 @@ module gpu
 	output           gpu_p2m_valid_i,
 	output  [ 31:0]  gpu_p2m_data_i,
 	input            gpu_p2m_accept_o,
+	output           o_dma_copy,        // CPU<->VRAM copy running
 	
 //	output	[31:0]	mydebugCnt,
 `ifdef LAXER
@@ -117,6 +118,7 @@ module gpu
     output reg [14:0]  o_adr,            // 1 MB memory splitted into 32768 block of 32 byte.
     output reg [2:0]   o_subadr,         // Block of 8 or 4 byte into a 32 byte block.
     output reg [15:0]  o_writeMask,
+    output     [2:0]   o_ahead,          // Render, VV: more blocks the cache should read along {right to left, count}
 
     input  [255:0]     i_dataIn,
     input              i_dataInValid,
@@ -390,6 +392,8 @@ wire		activateCopy;
 wire		activateFill;
 
 wire [1:0] timing_raster_pixels;
+wire timing_texmiss;
+reg  timing_texmiss_q;
 wire timing_raster_row, timing_fill_block, timing_fill_row;
 wire timing_copy_pixel, timing_copy_page;
 reg timing_active;
@@ -426,7 +430,13 @@ always @* begin
     end else if (timing_copy_pixel) begin
         timing_charge = {4'b0,timing_pixel_cost} + (timing_copy_page ? 12'd1344 : 12'd0);
     end
+    // texture cache miss: 17.65 clocks
+    if (timing_texmiss_q)
+        timing_charge = timing_charge + 12'd565;
 end
+
+always @(posedge clk)
+    timing_texmiss_q <= timing_texmiss && !reset_work && !abort_work;
 
 always @(posedge clk) begin
     if (reset_work || abort_work) begin
@@ -456,8 +466,8 @@ always @(posedge clk) begin
             timing_pixel_cost <= bSemiTransp ? 8'd61 : 8'd65;
             timing_row_cost <= bSemiTransp ? 11'd427 : 11'd246;
         end else if (bIsRectCommand) begin
-            timing_pixel_cost <= bSemiTransp ? 8'd50 : 8'd34;
-            timing_row_cost <= bSemiTransp ? 11'd512 : 11'd128;
+            timing_pixel_cost <= bUseTexture ? 8'd32 : bSemiTransp ? 8'd50 : 8'd34;
+            timing_row_cost <= (bSemiTransp && !bUseTexture) ? 11'd512 : 11'd128;
         end else if (bIsPolyCommand && bIs4PointPoly && timing_quad2) begin
             timing_debt <= ((bUseTexture && bIsPerVtxCol) ? 28'sd12800 :
                             bIsPerVtxCol                  ? 28'sd8640  :
@@ -467,8 +477,8 @@ always @(posedge clk) begin
                 timing_pixel_cost <= bSemiTransp ? 8'd67 : 8'd64;
                 timing_row_cost <= bSemiTransp ? 11'd192 : 11'd128;
             end else if (bUseTexture || bIsPerVtxCol) begin
-                timing_pixel_cost <= bSemiTransp ? 8'd67 : 8'd65;
-                timing_row_cost <= bSemiTransp ? 11'd192 : 11'd128;
+                timing_pixel_cost <= (bSemiTransp && !bUseTexture) ? 8'd67 : 8'd65;
+                timing_row_cost <= (bSemiTransp && !bUseTexture) ? 11'd192 : 11'd128;
             end else begin
                 timing_pixel_cost <= bSemiTransp ? 8'd50 : 8'd33;
                 timing_row_cost <= bSemiTransp ? 11'd320 : 11'd128;
@@ -479,8 +489,8 @@ always @(posedge clk) begin
             timing_row_cost <= bSemiTransp ? 11'd192 : 11'd128;
         end else if (bUseTexture || bIsPerVtxCol) begin
             timing_debt <= (bIsPerVtxCol ? 28'sd12800 : 28'sd8320) + timing_carry;
-            timing_pixel_cost <= bSemiTransp ? 8'd67 : 8'd65;
-            timing_row_cost <= bSemiTransp ? 11'd192 : 11'd128;
+            timing_pixel_cost <= (bSemiTransp && !bUseTexture) ? 8'd67 : 8'd65;
+            timing_row_cost <= (bSemiTransp && !bUseTexture) ? 11'd192 : 11'd128;
         end else begin
             timing_pixel_cost <= bSemiTransp ? 8'd50 : 8'd33;
             timing_row_cost <= bSemiTransp ? 11'd320 : 11'd128;
@@ -520,6 +530,8 @@ wire  [1:0] rdr_mem_commandSize;
 wire [15:0] rdr_mem_writeMask;
 wire [14:0] rdr_mem_adr;
 wire  [2:0] rdr_mem_subadr;
+wire  [2:0] rdr_mem_ahead;
+wire  [2:0] vv_mem_ahead;
 wire [255:0] rdr_mem_dataIn,rdr_mem_dataOut;
 
 // From Copy VV Block
@@ -599,6 +611,7 @@ assign gpu_p2m_dreq_i  = (GPU_REG_DMADirection == DMA_GP0toCPU) && vc_pixels_val
 // still paced by VRAM words only.
 wire   gpuread_idle_w  = !abort_work && !(isCopyVCActive || (activateCopy && bIsCopyVCCommand)) && !vc_pixels_valid_w;
 assign gpu_p2m_valid_i = gpu_p2m_dreq_i || gpuread_idle_w;
+assign o_dma_copy      = isCopyCVActive || isCopyVCActive;
 assign gpu_p2m_data_i  = vc_pixels_valid_w ? vc_pixels_data_w : gpuReadLatch;
 
 //---------------------------------------------------------------
@@ -1137,7 +1150,8 @@ gpu_SM_CopyVV_mem gpu_SM_CopyVV_mem_inst(
     .o_writeMask					(vv_mem_writeMask),
     .i_dataIn						(vv_mem_dataIn),
     .i_dataInValid					(vv_mem_dataInValid),
-    .o_dataOut                      (vv_mem_dataOut)
+    .o_dataOut                      (vv_mem_dataOut),
+    .o_ahead                        (vv_mem_ahead)
 );
 
 // ------------------------------------------------------------------------------------------
@@ -1272,6 +1286,7 @@ gpu_SM_render_mem gpu_SM_render_mem_inst(
 	.o_active						(isRenderActive),
     .o_timing_pixels(timing_raster_pixels),
     .o_timing_row(timing_raster_row),
+    .o_timing_texmiss(timing_texmiss),
 
 	// -------------------------------
 	//   Stencil Cache Write/Read
@@ -1307,6 +1322,7 @@ gpu_SM_render_mem gpu_SM_render_mem_inst(
     .o_command						(rdr_mem_command),    
     .i_busy							(rdr_mem_busy),       
     .o_commandSize					(rdr_mem_commandSize),
+    .o_ahead						(rdr_mem_ahead),
     .o_write						(rdr_mem_write),      
     .o_adr							(rdr_mem_adr),        
     .o_subadr						(rdr_mem_subadr),     
@@ -1444,6 +1460,8 @@ StencilCacheInstance
 
 // Render
 assign rdr_mem_busy			= i_busy;
+assign o_ahead				= (portMuxID == BLK_RENDER) ? rdr_mem_ahead :
+							  (portMuxID == BLK_VV)     ? vv_mem_ahead  : 3'd0;
 assign rdr_mem_dataInValid	= i_dataInValid && !abort_work;
 assign rdr_mem_dataIn		= i_dataIn;
 

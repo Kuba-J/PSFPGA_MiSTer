@@ -51,6 +51,7 @@ module MemArbRender (
 	// BG Loaded in different clock domain completed loading, instant transfer of 16 bit BG.
 	input			loadBGBlock,
 	input  [14:0]	loadAdr,
+	input   [2:0]	loadAhead,				// {right to left, blocks still to come in this row (0..3)}
 	output			importBGBlockSingleClock,
 	output  [255:0]	importedBGBlock,
 
@@ -66,6 +67,7 @@ module MemArbRender (
     output           o_command,        		// 0 = do nothing, 1 Perform a read or write to memory.
     input            i_busy,           		// Memory busy 1 => can not use.
     output   [1:0]   o_commandSize,    		// 0 = 8 byte, 1 = 32 byte. (Support for write ?)
+    output   [2:0]   o_ahead,          		// more blocks the cache should read along
     
     output           o_write,          		// 0=READ / 1=WRITE 
     output [ 14:0]   o_adr,            		// 1 MB memory splitted into 32768 block of 32 byte.
@@ -253,7 +255,7 @@ wire [2:0] subadr_w = (commandSize != CMD_32BYTE) ? {adrTexRead[1:0],1'b0} : 3'd
 	
 gpu_mem_fifo
 #(
-     .WIDTH(256 + 16 + 2 + 1 + 15 + 3)
+     .WIDTH(256 + 16 + 2 + 1 + 15 + 3 + 3)
     ,.DEPTH(2)
     ,.ADDR_W(1)
 )
@@ -263,11 +265,11 @@ u_mem_req
     ,.rst_i(~i_nRst)
 
     ,.push_i(command)
-    ,.data_in_i({subadr_w, outputAdr, writeMemory, commandSize, exportedMSKBGBlock, exportedBGBlock})
+    ,.data_in_i({(adrSelect == ADR_BGREAD) ? loadAhead : 3'd0, subadr_w, outputAdr, writeMemory, commandSize, exportedMSKBGBlock, exportedBGBlock})
     ,.accept_o(fifo_space_w)
 
     // Outputs
-    ,.data_out_o({o_subadr, o_adr, o_write, o_commandSize, o_writeMask, o_dataOut})
+    ,.data_out_o({o_ahead, o_subadr, o_adr, o_write, o_commandSize, o_writeMask, o_dataOut})
     ,.valid_o(o_command)
     ,.pop_i(~i_busy)
 );

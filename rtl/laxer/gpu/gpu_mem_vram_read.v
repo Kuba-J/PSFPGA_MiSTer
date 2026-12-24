@@ -35,6 +35,7 @@ module gpu_mem_vram_read
     ,output [  2:0]  gpu_sub_addr_o
     ,output [ 15:0]  gpu_write_mask_o
     ,output [255:0]  gpu_data_out_o
+    ,output [  2:0]  gpu_ahead_o
     ,output          data_valid_o
     ,output [255:0]  data_value_o
     ,output [ 15:0]  data_mask_o
@@ -159,6 +160,7 @@ u_src_addr
     ,.addr_o(addr_w)
     ,.offset_o(offset_w)
     ,.mask_o(mask_w)
+    ,.ahead_o(gpu_ahead_o)
     ,.last_line_o(last_line_w)
     ,.last_o(last_w)
     ,.accept_i(accept_w)

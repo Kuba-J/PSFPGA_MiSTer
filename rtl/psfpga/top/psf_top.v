@@ -644,6 +644,7 @@ wire           spu_m2p_accept_w;
 wire           irq_cdrom_w;
 wire  [  2:0]  cdrom_upconv_arsize_w;
 wire           gpu_m2p_dreq_w;
+wire           gpu_dma_copy_w;
 wire  [  1:0]  dbg_axi_arburst_w;
 wire           dbg_axi_bready_w;
 wire           dbg_axi_rvalid_w;
@@ -1116,6 +1117,7 @@ u_dma
     ,.mdec_p2m_data_i(mdec_p2m_data_w)
     ,.mdec_m2p_dreq_i(mdec_m2p_dreq_w)
     ,.mdec_m2p_accept_i(mdec_m2p_accept_w)
+    ,.gpu_dma_copy_i(gpu_dma_copy_w)
     ,.gpu_m2p_dreq_i(gpu_m2p_dreq_w)
     ,.gpu_m2p_accept_i(gpu_m2p_accept_w)
     ,.gpu_p2m_dreq_i(gpu_p2m_dreq_w)
@@ -2037,6 +2039,7 @@ u_gpu
     ,.display_y_o(display_y_o)
     ,.display_interlaced_o(display_interlaced_o)
     ,.display_pal_o(display_pal_o)
+    ,.gpu_dma_copy_o(gpu_dma_copy_w)
     ,.gpu_m2p_dreq_o(gpu_m2p_dreq_w)
     ,.gpu_m2p_accept_o(gpu_m2p_accept_w)
     ,.gpu_p2m_dreq_o(gpu_p2m_dreq_w)

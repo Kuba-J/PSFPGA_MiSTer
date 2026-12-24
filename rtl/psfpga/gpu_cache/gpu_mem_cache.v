@@ -49,6 +49,7 @@ module gpu_mem_cache
     ,input  [ 14:0]  gpu_addr_i
     ,input  [  2:0]  gpu_sub_addr_i
     ,input  [ 15:0]  gpu_write_mask_i
+    ,input  [  2:0]  gpu_ahead_i
     ,input  [255:0]  gpu_data_out_i
     ,input           axi_awready_i
     ,input           axi_wready_i
@@ -250,6 +251,34 @@ begin
     access_idx_q  <= 2'b0;
 end
 
+// Read-ahead on a miss: up to 4 lines of the same row in one burst, {right to left, lines more}
+reg [14:0]  refill_line_q;   // line being filled
+reg [5:0]   want_line_q;     // line the GPU waits for
+reg [1:0]   refill_len_q;    // lines still to come after this one
+
+always @ (posedge clk_i )
+if (rst_i)
+begin
+    refill_line_q <= 15'b0;
+    want_line_q   <= 6'b0;
+    refill_len_q  <= 2'b0;
+end
+else if (gpu_read_w && gpu_accept_r)
+begin
+    refill_line_q <= {gpu_addr_i[14:6], gpu_addr_i[5:0] - (gpu_ahead_i[2] ? {4'b0, gpu_ahead_i[1:0]} : 6'd0)};
+    want_line_q   <= gpu_addr_i[5:0];
+    refill_len_q  <= gpu_ahead_i[1:0];
+end
+else if (state_q == STATE_REFILL && mem_data_in_valid_w)
+begin
+    refill_line_q[5:0] <= refill_line_q[5:0] + 6'd1;
+    refill_len_q       <= refill_len_q - 2'd1;
+end
+
+wire [14:0] refill_addr_w = addr_twiddle(refill_line_q);
+wire        refill_last_w = mem_data_in_valid_w && (refill_len_q == 2'd0);
+wire        refill_hit_w  = mem_data_in_valid_w && (refill_line_q[5:0] == want_line_q);
+
 wire [GPU_CACHE_TAG_CMP_ADDR_W-1:0] req_addr_tag_cmp_w = access_addr_q[`GPU_CACHE_TAG_CMP_ADDR_RNG];
 
 //-----------------------------------------------------------------
@@ -265,9 +294,9 @@ begin
     // Cache flush
     if (state_q == STATE_FLUSH)
         tag_addr_r = flush_addr_q;
-    // Line refill / write
+    // Line refill
     else if (state_q == STATE_REFILL || state_q == STATE_RELOOKUP)
-        tag_addr_r = access_addr_q[`GPU_CACHE_TAG_REQ_RNG];
+        tag_addr_r = refill_addr_w[GPU_CACHE_LINE_ADDR_W-1:0];
     // Lookup
     else
         tag_addr_r = req_line_addr_w;
@@ -286,7 +315,7 @@ begin
     else if (state_q == STATE_REFILL)
     begin
         tag_data_in_r[GPU_CACHE_TAG_VALID_BIT] = 1'b1;
-        tag_data_in_r[`GPU_CACHE_TAG_ADDR_RNG] = access_addr_q[`GPU_CACHE_TAG_CMP_ADDR_RNG];
+        tag_data_in_r[`GPU_CACHE_TAG_ADDR_RNG] = {12'b0, refill_addr_w[14:11]};
     end
 end
 
@@ -339,11 +368,8 @@ begin
     data_addr_r = req_data_addr_w;
 
     // Line refill
-    if (state_q == STATE_REFILL)
-        data_addr_r = access_addr_q[GPU_CACHE_LINE_ADDR_W+5-1:5];
-    // Lookup after refill
-    else if (state_q == STATE_RELOOKUP)
-        data_addr_r = access_addr_q[GPU_CACHE_LINE_ADDR_W+5-1:5];
+    if (state_q == STATE_REFILL || state_q == STATE_RELOOKUP)
+        data_addr_r = refill_addr_w[GPU_CACHE_LINE_ADDR_W-1:0];
     // Possible line update on write
     else if (access_valid_q && access_wr_q)
         data_addr_r = access_addr_q[GPU_CACHE_LINE_ADDR_W+5-1:5];
@@ -496,7 +522,7 @@ else
 //-----------------------------------------------------------------
 // Output Result / Ack
 //-----------------------------------------------------------------
-assign gpu_data_in_valid_o = ((state_q == STATE_LOOKUP && access_rd_q) ? tag_hit_any_w : 1'b0) | mem_data_in_valid_w;
+assign gpu_data_in_valid_o = ((state_q == STATE_LOOKUP && access_rd_q) ? tag_hit_any_w : 1'b0) | refill_hit_w;
 
 // Data output mux
 reg [255:0] data_r;
@@ -563,7 +589,7 @@ begin
     STATE_REFILL :
     begin
         // End of refill
-        if (mem_data_in_valid_w)
+        if (refill_last_w)
             next_state_r = STATE_RELOOKUP;
     end
     //-----------------------------------------
@@ -630,7 +656,7 @@ wire refill_request_w   = (state_q == STATE_LOOKUP && next_state_r == STATE_REFI
 
 assign mem_command_w    = (state_q == STATE_LOOKUP && gpu_write_w & can_accept_w) || (refill_request_w || mem_read_q);
 assign mem_write_w      = ~(refill_request_w || mem_read_q);
-assign mem_addr_w       = (refill_request_w || mem_read_q) ? addr_detwiddle(access_addr_q[14+5:5]) : gpu_addr_i;
+assign mem_addr_w       = (refill_request_w || mem_read_q) ? refill_line_q : gpu_addr_i;
 
 //-----------------------------------------------------------------
 // Debug
@@ -708,6 +734,7 @@ u_fetch
     ,.mem_command_i(mem_command_w)
     ,.mem_write_i(mem_write_w)
     ,.mem_addr_i(mem_addr_w)
+    ,.mem_len_i(refill_len_q)
     ,.mem_write_mask_i(gpu_write_mask_i)
     ,.mem_data_out_i(gpu_data_out_i)
     ,.mem_busy_o(mem_busy_w)

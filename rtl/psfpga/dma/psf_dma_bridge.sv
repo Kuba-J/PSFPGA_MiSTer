@@ -51,6 +51,7 @@ module psf_dma_bridge
     ,input  [ 31:0]  mdec_p2m_data_i
     ,input           mdec_m2p_dreq_i
     ,input           mdec_m2p_accept_i
+    ,input           gpu_dma_copy_i         // CPU<->VRAM copy running
     ,input           gpu_m2p_dreq_i
     ,input           gpu_m2p_accept_i
     ,input           gpu_p2m_dreq_i
@@ -231,6 +232,7 @@ psf_dma u_core
     ,.dma_cache_write()
     ,.gpu_dmaRequest(gpu_req_w)
     ,.gpu_dmaDrawActive(1'b0)
+    ,.gpu_dmaCopy(gpu_dma_copy_i)
     ,.DMA_GPU_waiting(gpu_dma_waiting_w)
     ,.DMA_GPU_writeEna(gpu_wr_en_w)
     ,.DMA_GPU_readEna(gpu_rd_en_w)

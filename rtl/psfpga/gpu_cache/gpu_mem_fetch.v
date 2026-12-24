@@ -46,6 +46,7 @@ module gpu_mem_fetch
     ,input           mem_command_i
     ,input           mem_write_i
     ,input  [ 14:0]  mem_addr_i
+    ,input  [  1:0]  mem_len_i
     ,input  [ 15:0]  mem_write_mask_i
     ,input  [255:0]  mem_data_out_i
     ,input           axi_awready_i
@@ -93,7 +94,7 @@ assign axi_arid_o = AXI_ID;
 assign axi_awid_o = AXI_ID;
 assign axi_arvalid_o = read_request_w;
 assign axi_araddr_o = VRAM_BASE + {12'b0, mem_addr_i, 5'b0};
-assign axi_arlen_o = 8'd0;
+assign axi_arlen_o = {6'd0, mem_len_i};     // up to 4 lines
 assign axi_arburst_o = 2'b01;
 assign mem_busy_o = mem_write_i ? !(axi_awready_i && axi_wready_i) :
                     (read_pending_q || !axi_arready_i);
@@ -102,7 +103,7 @@ assign mem_data_in_o = axi_rdata_i;
 always @(posedge clk_i) begin
     if (rst_i) read_pending_q <= 1'b0;
     else if (read_take_w) read_pending_q <= 1'b1;
-    else if (read_done_w) read_pending_q <= 1'b0;
+    else if (read_done_w && axi_rlast_i) read_pending_q <= 1'b0;
 end
 
 //--------------------------------------------------------------------

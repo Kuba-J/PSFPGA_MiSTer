@@ -47,6 +47,7 @@ module psf_dma (
 
    input  logic        gpu_dmaRequest,
    input  logic        gpu_dmaDrawActive,
+   input  logic        gpu_dmaCopy,
    output logic        DMA_GPU_waiting,
    output logic        DMA_GPU_writeEna = 1'b0,
    output logic        DMA_GPU_readEna,
@@ -582,7 +583,9 @@ module psf_dma (
                   isOn              <= 1'b1;
                   activeChannel     <= triggerchannel;
 
-                  REP_refresh       <= 7'd0;
+                  // the next block of the same transfer keeps the refresh count
+                  if (!dmaArray_channelOn[triggerchannel] || dmaArray_D_CHCR[triggerchannel][10:9] != 2'b01)
+                     REP_refresh    <= 7'd0;
 
                   dmaSettings_D_CHCR <= dmaArray_D_CHCR[triggerchannel];
                   dmaSettings_D_MADR <= dmaArray_D_MADR[triggerchannel];
@@ -924,7 +927,9 @@ module psf_dma (
                            end else begin
                               dmaState <= PAUSING;
                               dmaArray_chopwaiting[activeChannel]   <= 1'b1;
-                              dmaArray_chopwaitcount[activeChannel] <= 8'h02;
+                              // during a VRAM copy the GPU asks for its next block later
+                              dmaArray_chopwaitcount[activeChannel] <= (activeChannel != 3'd2 || !gpu_dmaCopy) ? 8'h02 :
+                                                                       toDevice ? 8'h04 : 8'h05;
                            end
                         end
 

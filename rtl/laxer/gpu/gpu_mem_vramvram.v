@@ -48,6 +48,7 @@ module gpu_mem_vramvram
     ,output [  2:0]  gpu_sub_addr_o
     ,output [ 15:0]  gpu_write_mask_o
     ,output [255:0]  gpu_data_out_o
+    ,output [  2:0]  gpu_ahead_o
 );
 
 
@@ -128,6 +129,7 @@ u_read
     ,.gpu_sub_addr_o(gpu_rd_sub_addr_w)
     ,.gpu_write_mask_o(gpu_rd_write_mask_w)
     ,.gpu_data_out_o(gpu_rd_data_out_w)
+    ,.gpu_ahead_o(gpu_ahead_o)
     ,.gpu_busy_i(gpu_rd_busy_w)
     ,.gpu_data_in_valid_i(gpu_data_in_valid_i)
     ,.gpu_data_in_i(gpu_data_in_i)
@@ -370,6 +372,7 @@ u_dst_addr
     ,.addr_o(write_addr_w)
     ,.offset_o(offset_w)
     ,.mask_o(mask_w)
+    ,.ahead_o()
     ,.last_line_o()
     ,.last_o(out_line_last_w)
     ,.accept_i(out_line_accept_w)
@@ -641,16 +644,14 @@ assign gpu_rd_busy_w    = gpu_busy_i | abort_i;
 assign gpu_wr_busy_w    = (gpu_rd_command_w && !abort_i) | gpu_busy_i;
 
 
-reg [6:0] timing_page_pos;
+// charged once per row
+reg timing_row_start_q;
 assign timing_pixel_o = in_pixel_valid_r && in_pixel_accept_w && !abort_i;
-assign timing_page_o = timing_pixel_o && (timing_page_pos == 0);
+assign timing_page_o = timing_pixel_o && timing_row_start_q;
 always @(posedge clk_i) begin
     if (rst_i || abort_i || (req_valid_i && req_accept_o))
-        timing_page_pos <= 7'd0;
-    else if (timing_pixel_o) begin
-        if (in_line_done_r && rd_data_end_line_w)
-            timing_page_pos <= 7'd0;
-        else timing_page_pos <= timing_page_pos + 7'd1;
-    end
+        timing_row_start_q <= 1'b1;
+    else if (timing_pixel_o)
+        timing_row_start_q <= in_line_done_r && rd_data_end_line_w;
 end
 endmodule

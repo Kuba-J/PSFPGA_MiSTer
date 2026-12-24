@@ -100,6 +100,7 @@ module psf_gpu
     ,output [  8:0]  display_y_o
     ,output          display_interlaced_o
     ,output          display_pal_o
+    ,output          gpu_dma_copy_o
     ,output          gpu_m2p_dreq_o
     ,output          gpu_m2p_accept_o
     ,output          gpu_p2m_dreq_o
@@ -144,6 +145,7 @@ always @(posedge clk_i) begin
 end
 wire [31:0] core_cfg_rd;
 wire core_cfg_rd_valid;
+wire core_dma_copy;
 wire core_m2p_ready, core_m2p_dreq, core_p2m_dreq, core_p2m_valid, core_gp0_ready, core_gpuread_ready;
 wire [31:0] core_p2m_data;
 wire cfg_done_w = cfg_pending_q && (cfg_req_tgl_q == cfg_rsp_cpu_q);
@@ -191,11 +193,13 @@ always @(posedge clk_gpu_i) begin
     end
 end
 
+reg dma_copy_q;
 reg m2p_accept_q, m2p_dreq_q, p2m_dreq_q, p2m_valid_q;
 reg [31:0] p2m_data_q;
 wire dma_slot_w = gpu_bus_slot_i && !rst_gpu_i && !cfg_issue_w;
 wire dma_push_w = dma_slot_w && gpu_m2p_valid_i;
 wire dma_pop_w = dma_slot_w && gpu_p2m_accept_i && core_p2m_valid;
+assign gpu_dma_copy_o = dma_copy_q;
 assign gpu_m2p_accept_o = m2p_accept_q;
 assign gpu_m2p_dreq_o = m2p_dreq_q;
 assign gpu_p2m_dreq_o = p2m_dreq_q;
@@ -203,6 +207,7 @@ assign gpu_p2m_valid_o = p2m_valid_q;
 assign gpu_p2m_data_o = p2m_data_q;
 always @(posedge clk_gpu_i) begin
     if (rst_gpu_i) begin
+        dma_copy_q <= 1'b0;
         m2p_accept_q <= 1'b0;
         m2p_dreq_q <= 1'b0;
         p2m_dreq_q <= 1'b0;
@@ -210,6 +215,7 @@ always @(posedge clk_gpu_i) begin
         p2m_data_q <= 32'd0;
     end else if (gpu_bus_slot_i) begin
         m2p_accept_q <= dma_push_w && core_m2p_ready;
+        dma_copy_q <= core_dma_copy;
         m2p_dreq_q <= core_m2p_dreq;
         p2m_dreq_q <= core_p2m_dreq;
         p2m_valid_q <= dma_pop_w && core_p2m_valid;
@@ -227,6 +233,7 @@ wire          gpu_write_w;
 wire [ 14:0]  gpu_addr_w;
 wire [  2:0]  gpu_sub_addr_w;
 wire [ 15:0]  gpu_write_mask_w;
+wire [  2:0]  gpu_ahead_w;
 wire [255:0]  gpu_data_out_w;
 wire          gpu_busy_w;
 wire          gpu_data_in_valid_w;
@@ -266,6 +273,7 @@ u_core
     ,.gpu_p2m_valid_i(core_p2m_valid)
     ,.gpu_p2m_data_i(core_p2m_data)
     ,.gpu_p2m_accept_o(dma_pop_w)
+    ,.o_dma_copy     (core_dma_copy)
 
     // --------------------------------------
     // Memory Interface
@@ -278,6 +286,7 @@ u_core
     ,.o_adr          (gpu_addr_w)
     ,.o_subadr       (gpu_sub_addr_w)
     ,.o_writeMask    (gpu_write_mask_w)
+    ,.o_ahead        (gpu_ahead_w)
 
     ,.i_dataIn       (gpu_data_in_w)
     ,.i_dataInValid  (gpu_data_in_valid_w)
@@ -329,6 +338,7 @@ u_cache
     ,.gpu_addr_i(gpu_addr_w)
     ,.gpu_sub_addr_i(gpu_sub_addr_w)
     ,.gpu_write_mask_i(gpu_write_mask_w)
+    ,.gpu_ahead_i(gpu_ahead_w)
     ,.gpu_data_out_i(gpu_data_out_w)
     ,.gpu_busy_o(gpu_busy_w)
     ,.gpu_data_in_valid_o(gpu_data_in_valid_w)

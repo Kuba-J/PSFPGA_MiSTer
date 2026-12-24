@@ -1,6 +1,6 @@
 // Dedicated GPU VRAM adapter. The GPU and DDR arbiter now share clk2x.
-// This GPU's master only issues aligned single-beat 256-bit transactions,
-// with AW and W paired. The CPU RAM bridge remains the original axi256_ddr.
+// This GPU's master issues aligned 256-bit transactions: single writes with AW and W
+// paired, reads of 1 to 4 lines. The CPU RAM bridge remains the original axi256_ddr.
 // FIFO entries remain live until all four 64-bit beats are accepted. Adjacent
 // writes are combined into bursts of up to 16 beats, without copying a batch
 // into a second register array. Reads never pass an earlier write.
@@ -38,7 +38,7 @@ module axi256_vram_fast #(parameter [27:0] ADDR_MASK = 28'hFFFFFFF)
 	output reg [255:0] axi_rdata_o,
 	output [  1:0]    axi_rresp_o,
 	output reg [3:0]  axi_rid_o,
-	output            axi_rlast_o,
+	output reg        axi_rlast_o,
 
 	// ddr_arb client (clk_axi = clk2x)
 	output reg        c_req,
@@ -56,7 +56,6 @@ module axi256_vram_fast #(parameter [27:0] ADDR_MASK = 28'hFFFFFFF)
 
 assign axi_bresp_o = 2'b00;
 assign axi_rresp_o = 2'b00;
-assign axi_rlast_o = 1'b1;
 
 reg [27:0] wr_addr [0:3];
 reg [3:0] wr_id [0:3];
@@ -70,6 +69,7 @@ reg [2:0] state;
 wire in_write = (state == 3'd2);     // WRITE_BEATS
 wire write_take;
 reg [1:0] beat;
+reg [1:0] rd_left;                   // lines still to read after this one
 wire [1:0] head1 = wr_head + 2'd1;
 wire [1:0] head2 = wr_head + 2'd2;
 wire [1:0] head3 = wr_head + 2'd3;
@@ -154,7 +154,8 @@ always @(posedge clk_axi) begin
                     state <= GNT_W;
                 end else if (read_take) begin
                     c_addr <= (axi_araddr_i[27:0] & ADDR_MASK) & 28'hFFFFFE0;
-                    c_burst <= 8'd4;
+                    c_burst <= {3'd0, 3'd1 + {1'b0, axi_arlen_i[1:0]}, 2'b00};   // 1..4 lines
+                    rd_left <= axi_arlen_i[1:0];
                     batch_write <= 0;
                     axi_rid_o <= axi_arid_i;
                     c_req <= 1;
@@ -194,10 +195,15 @@ always @(posedge clk_axi) begin
                     axi_rdata_o[64*beat +: 64] <= c_dout;
                     beat <= beat_next;
                     if (beat == 2'd3) begin
-                        c_req <= 0;
-                        c_rd <= 0;
+                        // the cache takes a line at once (rready is always 1)
                         axi_rvalid_o <= 1;
-                        state <= RELEASE;
+                        axi_rlast_o <= (rd_left == 0);
+                        rd_left <= rd_left - 2'd1;
+                        if (rd_left == 0) begin
+                            c_req <= 0;
+                            c_rd <= 0;
+                            state <= RELEASE;
+                        end
                     end
                 end
             end
