@@ -598,9 +598,11 @@ wire [255:0] fl_mem_dataOut;
 //---------------------------------------------------------------
 reg	   dmaDataRequest; // Bit 25
 wire   gpuReadySendToCPU;
+// GPUSTAT.28: no next packet while a command is drawn (pixels for CPU->VRAM are taken)
+wire   gpuReadyForBlock = isFifoEmpty32 && !parserWaitingParams && (emulated_wait_work || isCopyCVActive) && !abort_work;
 
 // DMA request as GPUSTAT.25 (PSX_MiSTer gpu_dmaRequest): direction 1 = FIFO not full, 2 = ready for a DMA block.
-assign gpu_m2p_dreq_i   = (((GPU_REG_DMADirection == DMA_CPUtoGP0) && isFifoEmpty32 && !parserWaitingParams) ||
+assign gpu_m2p_dreq_i   = (((GPU_REG_DMADirection == DMA_CPUtoGP0) && gpuReadyForBlock) ||
                            ((GPU_REG_DMADirection == DMA_FIFO) && canWriteFIFO)) && !abort_work;
 assign gpu_m2p_accept_i = inst_fifo_space_w && !abort_request;
 
@@ -652,7 +654,7 @@ gpu_frontend gpu_frontend_instance (
 	//  Inputs
 	//-------------------------------------------------------
 	.i_statusBit31					(display_stat31_i),
-	.i_statusBit28					(isFifoEmpty32 && !parserWaitingParams && !abort_work),
+	.i_statusBit28					(gpuReadyForBlock),
 	.i_statusBit27					(gpuReadySendToCPU),
 	.i_statusBit26					(isFifoEmpty32 && parserWaitingNewCommand && emulated_wait_work && !gpu_status_wait_i && !abort_work),
 	.i_statusBit25					(dmaDataRequest),
@@ -819,7 +821,7 @@ always @(*) begin
 	case (GPU_REG_DMADirection)
 	DMA_DirOff   : dmaDataRequest = 1'b0;
 	DMA_FIFO     : dmaDataRequest = canWriteFIFO && !abort_work;
-	DMA_CPUtoGP0 : dmaDataRequest = isFifoEmpty32 && !parserWaitingParams && !abort_work;
+	DMA_CPUtoGP0 : dmaDataRequest = gpuReadyForBlock;
 	DMA_GP0toCPU : dmaDataRequest = gpuReadySendToCPU;	// Follow No$ specs, delegate signal logic to GPUSTAT.27 interpretation.
 	endcase
 end
