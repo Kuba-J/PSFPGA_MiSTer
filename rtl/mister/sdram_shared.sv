@@ -13,9 +13,9 @@
 //           a READ on the edge before the ACTIVE), with auto precharge. The SPU always gets the
 //           command bus on its edges, so its reads are never delayed (data at the 3rd clk1x edge,
 //           as SPU_RAM.v; in the read queue 2 clk3x before it is used, sdram_spu.sv: 4).
-//   * CPU : bank 1, row = w[19:9], column = w[8:0] (w = byte address >> 1, 2 MB). The CPU row stays
-//           open after an access (an access to it goes straight to READ / WRITE); it is closed by an
-//           explicit PRECHARGE for another row, before a refresh and before the RAM clear. A single
+//   * CPU : banks 1..3, bank from w[10:9], column = w[8:0] (w = byte address >> 1, 2 MB). Each bank
+//           keeps its row open after an access (an access to it goes straight to READ / WRITE); it is
+//           closed by an explicit PRECHARGE for another row of that bank and before a refresh. A single
 //           word write hands its request slot back when it is taken (as axi32_sdram.sv). CPU commands wait:
 //             - on the SPU command edges, and on the edges where their data would meet the SPU
 //               READ data / WRITE data on DQ (rules at cpu_rd_ok / cpu_wr_ok),
@@ -403,7 +403,10 @@ wire       spu_act_now  = (go_rd || go_wr) && ((sample_d1 && !cpu_act_s) || samp
 reg        spu_cmd2     = 0;        // SPU READ / WRITE on this edge (registered: short path to the pins)
 wire       spu_edge     = spu_act_now || spu_cmd2;                     // SPU owns the command bus
 
-// ------------------------------------------------------------------ CPU (bank 1)
+// ------------------------------------------------------------------ CPU (banks 1..3)
+// 1 KB blocks go to banks 1, 2, 3, 1; the 4th block uses the upper rows of bank 1
+function [1:0] ram_ba(input [1:0] b);  ram_ba  = {b[1] ^ b[0], b[1] | ~b[0]}; endfunction
+function [9:0] ram_row(input [10:0] a); ram_row = {&a[1:0], a[10:2]}; endfunction
 reg        rp = 1'b0;           // next slot to execute
 reg        cur = 1'b0;          // slot being executed
 
@@ -451,10 +454,13 @@ reg  [8:0] col_a;               // SDRAM column of halfword 'col' (row start + c
 reg  [5:0] ncol;                // halfwords to write (write) / to read (read)
 reg  [5:0] rd_n;                // halfwords to read
 reg        tdone = 0;
-// Open row of the CPU bank. It stays open after an access; the next access to the same row goes
+// Open row of each CPU bank. It stays open after an access; the next access to the same row goes
 // straight to READ / WRITE. It is closed (PRECHARGE) for another row, a refresh and the RAM clear.
-reg        cpu_open = 1'b0;
-reg [10:0] cpu_row;
+reg  [3:1] bk_open = 3'd0;
+reg  [9:0] bk_row [1:3];
+reg  [1:0] cur_ba;
+wire       cpu_open = |bk_open;
+wire [1:0] close_ba = bk_open[1] ? 2'd1 : bk_open[2] ? 2'd2 : 2'd3;
 // Single word write: the word is copied to wl_* when the request is taken and the slot is handed
 // back at once (the AXI side may refill it while the halves are written from the copy).
 reg [31:0] wl_d;
@@ -472,10 +478,17 @@ wire [1:0]  hstb   = col[0] ? cstb[3:2] : cstb[1:0];
 wire [15:0] hnew   = col[0] ? cdat[31:16] : cdat[15:0];
 wire        n_single = s_wr[rp] && (s_n[rp] == 4'd0);   // single word write
 // both slots are compared, rp only selects (timing)
-wire        n_hit0   = (cpu_row == s_addr[0][20:10]);
-wire        n_hit1   = (cpu_row == s_addr[1][20:10]);
-wire        n_hit    = cpu_open && (rp ? n_hit1 : n_hit0);
-wire        pre_ok   = cpu_open && (ras >= 4'd4) && (wrc >= 2'd1) && cpu_cmd_ok;   // tRAS, tWR
+wire [1:0]  ba0      = ram_ba(s_addr[0][11:10]);
+wire [1:0]  ba1      = ram_ba(s_addr[1][11:10]);
+wire [9:0]  row0     = ram_row(s_addr[0][20:10]);
+wire [9:0]  row1     = ram_row(s_addr[1][20:10]);
+wire        n_hit0   = bk_open[ba0] && (bk_row[ba0] == row0);
+wire        n_hit1   = bk_open[ba1] && (bk_row[ba1] == row1);
+wire        n_hit    = rp ? n_hit1 : n_hit0;
+wire [1:0]  n_ba     = rp ? ba1 : ba0;
+wire [9:0]  n_row    = rp ? row1 : row0;
+wire        n_open   = rp ? bk_open[ba1] : bk_open[ba0];
+wire        pre_ok   = (ras >= 4'd4) && (wrc >= 2'd1) && cpu_cmd_ok;   // tRAS, tWR
 
 // command slot rules for the CPU on this edge (sp = edges since the SPU request was taken on the
 // sampling edge S; SPU READ on S+4, SPU WRITE on S+5). SDRAM data bus: no WRITE 1..4 clocks after
@@ -492,8 +505,9 @@ wire cpu_rd_ok  = cpu_cmd_ok && !(sp_near && sp_wr && (sp >= 4'd1 && sp <= 4'd4)
 wire cpu_wr_ok  = cpu_cmd_ok && !(sp_near && !sp_wr && (sp >= 4'd5 && sp <= 4'd8));
 wire cpu_act_ok = cpu_cmd_ok && !(spu_near && sk == 3'd1) && !go_rd && !go_wr && (busy == 0) && (ref_busy == 0);
 wire cpu_req    = (t_s2[rp] != seen[rp]) || (sample && (req_t[rp] != seen[rp]));
-// requests go before refresh until 8 are owed
-wire ref_hold   = ref_window && ref_pending && (!cpu_req || ref_owed[3]);
+// refresh waits until the CPU side has been quiet for 32 clocks, or until 8 are owed
+reg  [5:0] quiet = 0;
+wire ref_hold   = ref_window && ref_pending && ((!cpu_req && quiet[5]) || ref_owed[3]);
 wire start_refresh = init_done && ref_hold && (phase == P_IDLE) && !tdone && (busy == 0) && !cpu_open &&
                      spu_busy_zero && !sop_rd && !sop_wr && (ref_busy == 0) && !spu_edge && !spu_near && (sp >= 4'd10) &&
                      !go_rd && !go_wr && !sample && wq_empty;
@@ -518,6 +532,9 @@ always @(posedge clk3x) begin
 		end
 		default: ;
 	endcase
+
+	if (cpu_req || phase != P_IDLE) quiet <= 6'd0;
+	else if (!quiet[5]) quiet <= quiet + 1'd1;
 
 	if (busy != 0)     busy     <= busy - 1'd1;
 	if (spu_busy != 0) begin
@@ -643,38 +660,40 @@ always @(posedge clk3x) begin
 
 		// ================= CPU: the free command slots
 		else case (phase)
-			P_IDLE: if (clr_active || ref_hold) begin
+			P_IDLE: begin
+			// always the row address: only ACTIVE uses it, PRECHARGE only needs A10 = 0 (timing)
+			SDRAM_A <= {3'd0, clr_active ? ram_row(clr_row) : n_row};
+			if (clr_active || ref_hold) begin
 				if (cpu_open) begin
-					// refresh / RAM clear: close the CPU row first
+					// refresh / RAM clear: close the CPU rows first, one bank at a time
 					if (pre_ok) begin
 						command  <= CMD_PRECHARGE;
-						SDRAM_BA <= 2'b01;
-						SDRAM_A  <= 13'h0000;               // A10 = 0: this bank only
-						cpu_open <= 1'b0;
+						SDRAM_BA <= close_ba;
+						bk_open[close_ba] <= 1'b0;
 						busy     <= 4'd2;                   // tRP
 					end
 				end else if (clr_active && !ref_hold && cpu_act_ok) begin
 					command  <= CMD_ACTIVE;
 					cpu_act_s <= sample;
-					SDRAM_BA <= 2'b01;
-					SDRAM_A  <= {2'd0, clr_row};
+					SDRAM_BA <= ram_ba(clr_row[1:0]);
+					cur_ba   <= ram_ba(clr_row[1:0]);
 					col_a    <= 9'd0;
 					ras      <= 4'd0;
 					phase    <= P_RCD;
 				end
 			end else if (cpu_req) begin                // the done toggle of the last transaction may still be pending
-				if (cpu_open && !n_hit) begin
-					// other row open: close it, the request waits
+				if (n_open && !n_hit) begin
+					// other row open in this bank: close it, the request waits
 					if (pre_ok) begin
 						command  <= CMD_PRECHARGE;
-						SDRAM_BA <= 2'b01;
-						SDRAM_A  <= 13'h0000;
-						cpu_open <= 1'b0;
+						SDRAM_BA <= n_ba;
+						bk_open[n_ba] <= 1'b0;
 						busy     <= 4'd2;
 					end
 				end else if (n_hit || cpu_act_ok) begin
 					seen[rp] <= ~seen[rp];
 					cur      <= rp;
+					cur_ba   <= n_ba;
 					rp       <= ~rp;
 					op_wr    <= s_wr[rp];
 					col      <= 6'd0;
@@ -697,19 +716,19 @@ always @(posedge clk3x) begin
 						else begin
 							command  <= CMD_ACTIVE;
 							cpu_act_s <= sample;
-							SDRAM_BA <= 2'b01;
-							SDRAM_A  <= {2'd0, nadr[19:9]};
-							cpu_open <= 1'b1;
-							cpu_row  <= nadr[19:9];
+							SDRAM_BA <= n_ba;
+							bk_open[n_ba] <= 1'b1;
+							bk_row[n_ba]  <= n_row;
 							ras      <= 4'd0;
 							phase    <= P_RCD;
 						end
 					end
 				end
 			end
+			end
 			P_RCD: phase <= clr_active ? P_CLR : (op_wr ? P_WR : P_RD);     // column command 2 clocks after ACTIVE at the earliest (tRCD)
 			P_RD: if (cpu_rd_ok) begin
-				SDRAM_BA   <= 2'b01;
+				SDRAM_BA   <= cur_ba;
 				SDRAM_A    <= {2'b00, 1'b0, 1'b0, col_a};
 				command    <= CMD_READ;
 				rd_pipe[0] <= 1'b1;
@@ -725,7 +744,7 @@ always @(posedge clk3x) begin
 				end
 			end
 			P_WR: if (cpu_wr_ok) begin
-				SDRAM_BA <= 2'b01;
+				SDRAM_BA <= cur_ba;
 				// byte mask on A[12:11] (= DQMH/DQML), no auto precharge (the row stays open)
 				SDRAM_A  <= {~hstb[1], ~hstb[0], 1'b0, 1'b0, col_a};
 				command  <= CMD_WRITE;
@@ -743,7 +762,7 @@ always @(posedge clk3x) begin
 				end
 			end
 			P_CLR: if (cpu_wr_ok) begin
-				SDRAM_BA <= 2'b01;
+				SDRAM_BA <= cur_ba;
 				SDRAM_A  <= {2'b00, 1'b0, 1'b0, col_a};   // both bytes, no auto precharge
 				command  <= CMD_WRITE;
 				dq_out   <= 16'h0000;
@@ -755,7 +774,7 @@ always @(posedge clk3x) begin
 			P_CLRTAIL: begin
 				if (ras >= 4'd4 && wrc >= 2'd1 && cpu_cmd_ok) begin
 					command  <= CMD_PRECHARGE;
-					SDRAM_BA <= 2'b01;
+					SDRAM_BA <= cur_ba;
 					SDRAM_A  <= 13'h0000;
 					busy     <= 4'd2;
 					phase    <= P_IDLE;
