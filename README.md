@@ -35,9 +35,9 @@ MiSTer options (OSD):
 
 - **One or two SDRAM modules** (32 MB or larger)
 
-DualSDRAM runs faster than single SDRAM (about 2–7 %, depending on how often the game accesses
-main RAM). In the DualSDRAM build the CPU and the SPU each have their own SDRAM module, so they
-never compete for memory. With single SDRAM they share one module.
+DualSDRAM runs slightly faster than single SDRAM (about 4 % on average in RAM tests, depending on
+how often the game accesses main RAM). In the DualSDRAM build the CPU and the SPU each have their
+own SDRAM module, so they never compete for memory. With single SDRAM they share one module.
 
 ## Usage
 
