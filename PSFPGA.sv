@@ -27,7 +27,6 @@ assign HDMI_BLACKOUT  = 1'b1;          // Black Transitions: fixed On (OSD optio
 
 assign ADC_BUS  = 'Z;
 assign {UART_RTS, UART_TXD, UART_DTR} = 0;
-assign USER_OUT = '1;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 // SDRAM: sound RAM of the Laxer SPU (driven inside psf_core)
 
@@ -132,12 +131,13 @@ parameter CONF_STR = {
 	"P3O[72],Memory Card 1,On,Off;",
 	"P3O[73],Memory Card 2,On,Off;",
 	"P3O[71],Memory Card Autosave,On,Off;",
+	"P3O[66],SNAC Memory Card,Virtual,Real;",
 	"P3-;",
 	"P3RD,Save Memory Cards;",
 	"-;",
 	"O[40:39],System Type,Auto,NTSC-U,NTSC-J,PAL;",
-	"O[46:45],Pad 1,DualShock,Digital,Analog,Off;",
-	"O[50:49],Pad 2,DualShock,Digital,Analog,Off;",
+	"O[47:45],Pad 1,DualShock,Digital,Analog,Off,SNAC;",
+	"O[51:49],Pad 2,DualShock,Digital,Analog,Off,SNAC;",
 	"-;",
 	"P1,Video & Audio;",
 	"P1-;",
@@ -632,12 +632,18 @@ psf_core psf_core
 	.joy2(joy1[16:0]),
 	.joy1_l(joy0_l), .joy1_r(joy0_r),
 	.joy2_l(joy1_l), .joy2_r(joy1_r),
-	.pad1_ds(status[46:45] == 2'd0),
-	.pad1_an(status[46:45] == 2'd2),
-	.pad2_an(status[50:49] == 2'd2),
-	.pad2_ds(status[50:49] == 2'd0),
-	.pad1_on(status[46:45] != 2'd3),
-	.pad2_on(status[50:49] != 2'd3),
+	.pad1_ds(status[47:45] == 3'd0),
+	.pad1_an(status[47:45] == 3'd2),
+	.pad2_an(status[51:49] == 3'd2),
+	.pad2_ds(status[51:49] == 3'd0),
+	.pad1_on(status[47:45] < 3'd3),
+	.pad2_on(status[51:49] < 3'd3),
+	.snac1_on(status[47:45] == 3'd4),
+	.snac2_on(status[51:49] == 3'd4),
+	.snac_mc_real(status[66]),
+	.snac_csync(VGA_HS ^ VGA_VS),
+	.snac_in(USER_IN),
+	.snac_out(USER_OUT),
 
 	.mc_available(mc_available),
 	.mc_mounted(mc_mounted),

@@ -124,7 +124,7 @@ module computeCoef (
 	reg  [7:0] valueQuant;
 	// -------------------------------------------------------------------
 	// Internal stuff
-	(* ramstyle = "logic" *) reg  [31:0] QuantTbl[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg  [31:0] QuantTbl[31:0];
 	reg   [4:0] quantAdr_reg;
 	wire  [4:0] writeAdr = {i_quantTblSelect,i_quantAdr};
 	reg   [1:0] pipeQuantReadIdx;

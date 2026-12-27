@@ -74,12 +74,10 @@ wire  [3:0] sec_ra;
 wire [63:0] sec_w;
 genvar g;
 generate for (g = 0; g < 8; g = g + 1) begin : g_sec
-	(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] m [0:15];
 	wire       we = sf_we || (sw_we && (sw_a[2:0] == g[2:0]));
 	wire [3:0] wa = sf_we ? beat : sw_a[6:3];
 	wire [7:0] wd = sf_we ? c_dout[g*8 +: 8] : sw_d;
-	always @(posedge clk) if (we) m[wa] <= wd;
-	assign sec_w[g*8 +: 8] = m[sec_ra];
+	psx_memcard_lane u_lane (.clk(clk), .we(we), .wa(wa), .d(wd), .ra(sec_ra), .q(sec_w[g*8 +: 8]));
 end endgenerate
 
 // =============================================================================== serial protocol
@@ -488,4 +486,19 @@ always @(posedge clk) begin
 	end
 end
 
+endmodule
+
+// One byte of the sector buffer. In a module of its own: Quartus ignores ramstyle inside a generate loop.
+module psx_memcard_lane
+(
+	input        clk,
+	input        we,
+	input  [3:0] wa,
+	input  [7:0] d,
+	input  [3:0] ra,
+	output [7:0] q
+);
+(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] m [0:15];
+always @(posedge clk) if (we) m[wa] <= d;
+assign q = m[ra];
 endmodule

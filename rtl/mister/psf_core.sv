@@ -80,6 +80,14 @@ module psf_core
 	input             pad1_on,
 	input             pad2_on,
 
+	// SNAC: real controllers and memory cards on the user port
+	input             snac1_on,
+	input             snac2_on,
+	input             snac_mc_real,     // 1 = real memory card on the SNAC port
+	input             snac_csync,
+	input       [6:0] snac_in,
+	output reg  [6:0] snac_out = 7'h7F,
+
 	// memory card 1 (port 1), hps_io SD slot (clk1x signals)
 	input       [1:0] mc_available,
 	input       [1:0] mc_mounted,
@@ -234,6 +242,7 @@ wire          tm_hblank, tm_vblank, tm_field, tm_dotclk, tm_pal, tm_stat31, tm_s
 wire          joy1_sel, joy1_clk, joy1_cmd, joy1_dat, joy1_ack;
 wire          joy2_sel, joy2_clk, joy2_cmd, joy2_dat, joy2_ack;
 wire          mc_tx_hold;
+reg           snac_irq10 = 0;
 
 // GP1 snoop
 wire          gp1_write;
@@ -318,7 +327,7 @@ u_psf
 	,.axi_cdrom_arvalid_o(), .axi_cdrom_araddr_o(), .axi_cdrom_arid_o(), .axi_cdrom_arlen_o(), .axi_cdrom_arburst_o(), .axi_cdrom_rready_o()
 
 	,.joy1_dat_i(joy1_dat), .joy1_ack_i(joy1_ack), .joy2_dat_i(joy2_dat), .joy2_ack_i(joy2_ack)
-	,.joy1_mc_hold_i(mc_tx_hold)
+	,.joy1_mc_hold_i(mc_tx_hold), .joy_snac_i({snac2_on, snac1_on}), .joy_irq10_i(snac_irq10)
 	,.joy1_sel_o(joy1_sel), .joy1_clk_o(joy1_clk), .joy1_cmd_o(joy1_cmd)
 	,.joy2_sel_o(joy2_sel), .joy2_clk_o(joy2_clk), .joy2_cmd_o(joy2_cmd)
 
@@ -806,8 +815,9 @@ psf_video u_video
 wire pad1_dat, pad1_ack, mc1_dat, mc1_ack;
 psx_pad_emu u_pad1 (.clk(clk1x), .reset(system_reset), .enable(pad1_on), .dualshock(pad1_ds), .analog_pad(pad1_an), .joy(joy1), .stick_l(joy1_l), .stick_r(joy1_r),
 	.sel_n(joy1_sel), .pclk(joy1_clk), .cmd(joy1_cmd), .dat(pad1_dat), .ack_n(pad1_ack), .rumble(joy1_rumble));
-assign joy1_dat = pad1_dat & mc1_dat;
-assign joy1_ack = pad1_ack & mc1_ack;
+wire [1:0] snac_dat, snac_ack;
+assign joy1_dat = pad1_dat & mc1_dat & snac_dat[0];
+assign joy1_ack = pad1_ack & mc1_ack & snac_ack[0];
 
 // Shared memory-card engine; independent image and state per selected port.
 reg [1:0] mc_load2 = 0, mc_save2 = 0, mc_ld_q = 0, mc_sv_q = 0;
@@ -826,7 +836,7 @@ assign mc2_ack = (joy2_sel || !mc_slot) ? 1'b1 : mc_ack;
 psx_memcard #(.BASE(28'h3480000)) u_mc
 (
 	.clk(clk2x), .reset(reset2x),
-	.available(mc_available), .mounted(mc_mounted), .load(mc_load2), .save(mc_save2),
+	.available(mc_available & ~({snac2_on, snac1_on} & {2{snac_mc_real}})), .mounted(mc_mounted), .load(mc_load2), .save(mc_save2),
 	.change_pending(mc_pending), .sector_urgent(mc_sector_urgent), .saving(mc_saving), .loaded(mc_loaded),
 	.slot(mc_slot), .sel_n(joy1_sel & joy2_sel),
 	.pclk(mc_slot ? joy2_clk : joy1_clk), .cmd(mc_slot ? joy2_cmd : joy1_cmd),
@@ -838,7 +848,64 @@ psx_memcard #(.BASE(28'h3480000)) u_mc
 );
 psx_pad_emu u_pad2 (.clk(clk1x), .reset(system_reset), .enable(pad2_on), .dualshock(pad2_ds), .analog_pad(pad2_an), .joy(joy2), .stick_l(joy2_l), .stick_r(joy2_r),
 	.sel_n(joy2_sel), .pclk(joy2_clk), .cmd(joy2_cmd), .dat(pad2_dat), .ack_n(pad2_ack), .rumble(joy2_rumble));
-assign joy2_dat = pad2_dat & mc2_dat;
-assign joy2_ack = pad2_ack & mc2_ack;
+assign joy2_dat = pad2_dat & mc2_dat & snac_dat[1];
+assign joy2_ack = pad2_ack & mc2_ack & snac_ack[1];
+
+// ----------------------------------------------------------------------------- SNAC
+// The port signals go straight to the connector, so any controller works as on the console.
+// USER_IO: 0 SEL2, 1 SEL1, 2 CMD, 3 ACK, 4 DAT, 5 CLK, 6 IRQ10 (csync for a GunCon)
+wire [1:0] sn_on    = {snac2_on, snac1_on};
+wire [1:0] sn_sel_n = {joy2_sel, joy1_sel} | ~sn_on;
+reg  [1:0] sn_ack = 2'b11, sn_dat = 2'b11;
+reg  [2:0] sn_irq = 3'b111;
+reg        sn_clk_q = 1;
+reg  [2:0] sn_bit = 0;
+reg  [1:0] sn_byte = 0;
+reg  [6:0] sn_cmd_sh, sn_dat_sh;
+reg        sn_pad = 0;          // address 01h
+reg        sn_hide = 0;         // virtual card selected, keep a real one off the bus
+reg  [1:0] sn_guncon = 0, sn_justif = 0;
+wire       sn_csync = |sn_guncon && !(|sn_justif);
+
+assign snac_dat = sn_sel_n | {2{sn_dat[1] | sn_hide}};
+assign snac_ack = sn_sel_n | {2{sn_ack[1] | sn_hide}};
+
+always @(posedge clk1x) begin
+	sn_ack   <= {sn_ack[0], snac_in[3]};
+	sn_dat   <= {sn_dat[0], snac_in[4]};
+	sn_irq   <= {sn_irq[1:0], snac_in[6]};
+	sn_clk_q <= joy1_clk;
+
+	if (&sn_sel_n) begin
+		sn_bit  <= 0;
+		sn_byte <= 0;
+		sn_pad  <= 0;
+		sn_hide <= 0;
+	end else if (joy1_clk && !sn_clk_q) begin
+		sn_cmd_sh <= {joy1_cmd, sn_cmd_sh[6:1]};
+		sn_dat_sh <= {sn_dat[1], sn_dat_sh[6:1]};
+		sn_bit    <= sn_bit + 1'd1;
+		if (sn_bit == 3'd7) begin
+			if (sn_byte != 2'd3) sn_byte <= sn_byte + 1'd1;
+			if (sn_byte == 2'd0) begin
+				sn_pad  <= ({joy1_cmd, sn_cmd_sh} == 8'h01);
+				sn_hide <= ({joy1_cmd, sn_cmd_sh} == 8'h81) && !snac_mc_real;
+			end
+			if (sn_byte == 2'd1 && sn_pad) begin
+				sn_guncon[sn_sel_n[0]] <= ({sn_dat[1], sn_dat_sh} == 8'h63);
+				sn_justif[sn_sel_n[0]] <= ({sn_dat[1], sn_dat_sh} == 8'h31);
+			end
+		end
+	end
+	if (!snac1_on) begin sn_guncon[0] <= 0; sn_justif[0] <= 0; end
+	if (!snac2_on) begin sn_guncon[1] <= 0; sn_justif[1] <= 0; end
+
+	snac_irq10 <= |sn_on && !sn_csync && sn_irq[2] && !sn_irq[1];
+
+	if (|sn_on)
+		snac_out <= {~(sn_csync & snac_csync), joy1_clk, 2'b11, joy1_cmd, sn_sel_n[0] | sn_hide, sn_sel_n[1] | sn_hide};
+	else
+		snac_out <= 7'h7F;
+end
 
 endmodule

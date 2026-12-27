@@ -233,24 +233,27 @@ module MDECore (
 	wire		 [7:0]	readCrValue;
 	wire		 [7:0]	readCbValue;
 	// Public WRITE VALUE
-	(* ramstyle = "logic" *) reg signed	 [7:0]	CrTable[63:0];
-	(* ramstyle = "logic" *) reg signed	 [7:0]	CbTable[63:0];
+	// Two 32 word halves each, the MLAB depth
+	(* ramstyle = "MLAB, no_rw_check" *) reg	 [7:0]	CrTableL[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg	 [7:0]	CrTableH[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg	 [7:0]	CbTableL[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg	 [7:0]	CbTableH[31:0];
 	reg			 [5:0]	readAdrCrCbTable_reg;
 	
 	always @ (posedge clk)
 	begin
-		if (writeCr)
-		begin
-			CrTable[writeIndex_d] <= value_d;
-		end
-		if (writeCb)
-		begin
-			CbTable[writeIndex_d] <= value_d;
-		end
 		readAdrCrCbTable_reg <= readAdrCrCbTable;
 	end
-	assign readCrValue = CrTable[readAdrCrCbTable_reg];
-	assign readCbValue = CbTable[readAdrCrCbTable_reg];
+	always @ (posedge clk) if (writeCr && !writeIndex_d[5]) CrTableL[writeIndex_d[4:0]] <= value_d;
+	always @ (posedge clk) if (writeCr &&  writeIndex_d[5]) CrTableH[writeIndex_d[4:0]] <= value_d;
+	always @ (posedge clk) if (writeCb && !writeIndex_d[5]) CbTableL[writeIndex_d[4:0]] <= value_d;
+	always @ (posedge clk) if (writeCb &&  writeIndex_d[5]) CbTableH[writeIndex_d[4:0]] <= value_d;
+	wire [7:0] CrTableL_q = CrTableL[readAdrCrCbTable_reg[4:0]];
+	wire [7:0] CrTableH_q = CrTableH[readAdrCrCbTable_reg[4:0]];
+	wire [7:0] CbTableL_q = CbTableL[readAdrCrCbTable_reg[4:0]];
+	wire [7:0] CbTableH_q = CbTableH[readAdrCrCbTable_reg[4:0]];
+	assign readCrValue = readAdrCrCbTable_reg[5] ? CrTableH_q : CrTableL_q;
+	assign readCbValue = readAdrCrCbTable_reg[5] ? CbTableH_q : CbTableL_q;
 	//--------------------------------------------------------
 	
 	YUV2RGBModule YUV2RGBInstance (

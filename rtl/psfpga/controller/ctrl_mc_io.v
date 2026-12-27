@@ -42,6 +42,7 @@ module ctrl_mc_io
     ,input           joy1_dat_i
     ,input           joy1_ack_i
     ,input           joy1_mc_hold_i
+    ,input  [  1:0]  joy_snac_i
     ,input           joy2_dat_i
     ,input           joy2_ack_i
 
@@ -291,8 +292,30 @@ end else begin
     mc_hold_sync_q <= mc_hold_meta_q;
     serial_busy_history_q <= {serial_busy_history_q[0], serial_busy_w};
 end
+
+// Real devices need time after the select, and a new byte may not start during their ACK
+wire      ack_input_w;
+wire      snac_w = joy_snac_i[ctrl_slot_w];
+reg       snac_slot_q;
+reg [7:0] snac_sel_cnt_q;
+reg [7:0] snac_ack_cnt_q;
+always @(posedge clk_i)
+if (rst_i || ctrl_reset_w || !ctrl_sel_w || snac_slot_q != ctrl_slot_w) begin
+    snac_slot_q    <= ctrl_slot_w;
+    snac_sel_cnt_q <= 8'd255;
+    snac_ack_cnt_q <= 8'd0;
+end else begin
+    if (tx_valid_w && snac_sel_cnt_q != 8'd0)
+        snac_sel_cnt_q <= snac_sel_cnt_q - 8'd1;
+    if (ack_input_w)
+        snac_ack_cnt_q <= 8'd32;
+    else if (snac_ack_cnt_q != 8'd0)
+        snac_ack_cnt_q <= snac_ack_cnt_q - 8'd1;
+end
+wire snac_wait_w = snac_w && (snac_sel_cnt_q != 8'd0 || ack_input_w || snac_ack_cnt_q != 8'd0);
+
 wire mc_wait_w = ctrl_sel_w &&
-                 (mc_hold_sync_q || (|serial_busy_history_q));
+                 (mc_hold_sync_q || snac_wait_w || (|serial_busy_history_q));
 
 ctrl_mc_serial
 u_serial
@@ -355,7 +378,7 @@ u_resync_ack2
     ,.sync_o(joy2_ack_w)
 );
 
-wire ack_input_w = ~(ctrl_slot_w ? joy2_ack_w : joy1_ack_w);
+assign ack_input_w = ~(ctrl_slot_w ? joy2_ack_w : joy1_ack_w);
 
 reg ack_seen_q;
 reg ack_input_q;
@@ -485,7 +508,7 @@ begin
         // TODO: Not supported
 
         // 7 /ACK Input Level  (0=High, 1=Low)
-        data_rd_r[7] = ack_seen_q;
+        data_rd_r[7] = ack_seen_q | (snac_w & ack_input_w);
 
         // 9 Interrupt Request (0=None, 1=IRQ7) (See JOY_CTRL.Bit4,10-12)   (sticky)
         data_rd_r[9] = irq_q;

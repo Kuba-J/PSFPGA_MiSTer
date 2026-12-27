@@ -66,8 +66,8 @@ module IDCT (
 	// --- Internal ---
 	
 	// LUT Table
-	(* ramstyle = "logic" *) reg signed [12:0] COSTBLA[31:0];
-	(* ramstyle = "logic" *) reg signed [12:0] COSTBLB[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed [12:0] COSTBLA[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed [12:0] COSTBLB[31:0];
 
 	// Internal Address buffering
 	reg  [4:0] cosAdr_reg;
@@ -108,7 +108,9 @@ module IDCT (
 	// [Direct READ 0 Cycle for Bit 0..63 with demultiplexer]
 	wire				isLoadedTmp = isLoadedBits[pass0ReadAdr];
 	
-	(* ramstyle = "logic" *) reg signed	[11:0]	coefTable[63:0];
+	// Two 32 word halves, the MLAB depth
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed	[11:0]	coefTableL[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed	[11:0]	coefTableH[31:0];
 	reg			 [5:0]	coefTableAdr_reg;
 	
 	
@@ -124,8 +126,6 @@ module IDCT (
 		begin
 			if (i_write)
 			begin
-				coefTable[i_writeIdx] <= i_coefValue;
-				
 				// Load block ID on DC loading.
 				if (i_writeIdx == 6'd0) begin
 					blockID <= i_blockNum;
@@ -137,8 +137,13 @@ module IDCT (
 		coefTableAdr_reg <= pass0ReadAdr;
 		isLoaded         <= isLoadedTmp;
 	end
+	wire coefWrite = i_write && i_nrst && !passTransition;
+	always @ (posedge clk) if (coefWrite && !i_writeIdx[5]) coefTableL[i_writeIdx[4:0]] <= i_coefValue;
+	always @ (posedge clk) if (coefWrite &&  i_writeIdx[5]) coefTableH[i_writeIdx[4:0]] <= i_coefValue;
+	wire [11:0] coefTableL_q = coefTableL[coefTableAdr_reg[4:0]];
+	wire [11:0] coefTableH_q = coefTableH[coefTableAdr_reg[4:0]];
 	// [Internally, not loaded items return 0]
-	assign readCoefTableValue = isLoaded ? coefTable[coefTableAdr_reg] : 12'd0;
+	assign readCoefTableValue = !isLoaded ? 12'd0 : coefTableAdr_reg[5] ? coefTableH_q : coefTableL_q;
 	//----- END INTERNAL STUFF -----
 	
 	
@@ -161,8 +166,8 @@ module IDCT (
 	wire		[12:0]	writeValueA;
 	wire		[12:0]	writeValueB;
 	
-	(* ramstyle = "logic" *) reg signed	[12:0]	coefTable2A[31:0];
-	(* ramstyle = "logic" *) reg signed	[12:0]	coefTable2B[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed	[12:0]	coefTable2A[31:0];
+	(* ramstyle = "MLAB, no_rw_check" *) reg signed	[12:0]	coefTable2B[31:0];
 	reg			 [4:0]	coefTable2Adr_reg;
 	reg					tblSelect;
 	

@@ -111,8 +111,10 @@ module psf_top
     ,input           joy1_dat_i
     ,input           joy1_ack_i
     ,input           joy1_mc_hold_i
+    ,input  [  1:0]  joy_snac_i
     ,input           joy2_dat_i
     ,input           joy2_ack_i
+    ,input           joy_irq10_i
     ,input           display_field_i
     ,input           display_stat31_i
     ,input           display_stat13_i
@@ -1420,6 +1422,7 @@ u_joy
     ,.joy1_dat_i(joy1_dat_i)
     ,.joy1_ack_i(joy1_ack_i)
     ,.joy1_mc_hold_i(joy1_mc_hold_i)
+    ,.joy_snac_i(joy_snac_i)
     ,.joy2_dat_i(joy2_dat_i)
     ,.joy2_ack_i(joy2_ack_i)
 
@@ -1675,7 +1678,7 @@ u_irqctrl
     ,.irq7_memcard_i(irq_joy_w)
     ,.irq8_sio_i(irq_sio_w)
     ,.irq9_spu_i(irq_spu_w)
-    ,.irq10_lightpen_i(1'b0)
+    ,.irq10_lightpen_i(joy_irq10_i)
 
     // Outputs
     ,.cfg_data_rd_o(wb_irqctrl_data_rd_w)
