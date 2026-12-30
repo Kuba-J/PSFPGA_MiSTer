@@ -124,6 +124,9 @@ module gpu_videoout_async
    logic  [8:0] vDisplayEnd;                             // 0..314
    logic  [8:0] vDisplayCnt                  = 9'd0;     // 0..314
    logic  [8:0] vDisplayMax                  = 9'd239;   // 0..314
+   logic        displayStarted               = 1'b0;
+   logic        preStart                     = 1'b0;
+   logic        holdStart                    = 1'b0;
 
    logic        InterlaceFieldN              = 1'b0;
    logic        mode480i_1                   = 1'b0;
@@ -319,6 +322,9 @@ module gpu_videoout_async
    logic        interlacedDisplayFieldNew;
    logic  [8:0] nextLineCalc;
    logic  [7:0] pal60offset;
+   logic  [8:0] startNew;
+   logic  [8:0] endNew;
+   logic        startedNew;
    logic        activeLineLSBMuxed;
    logic        interlacedDisplayFieldMuxed;
 
@@ -338,17 +344,25 @@ module gpu_videoout_async
       else
          lineMax <= 10'(vDisplayEnd - vDisplayStart);
 
-      vDisplayStart <= 9'(videoout_settings.vDisplayRange[9:0]);
-      vDisplayEnd   <= 9'(videoout_settings.vDisplayRange[19:10]);
+      startNew = 9'(videoout_settings.vDisplayRange[9:0]);
+      endNew   = 9'(videoout_settings.vDisplayRange[19:10]);
       if (videoout_settings.pal60 && videoout_settings.vDisplayRange[19:10] > 10'd260) begin
          pal60offset = 8'(videoout_settings.vDisplayRange[19:10] - 10'd260);
          if (pal60offset < videoout_settings.vDisplayRange[9:0]) begin
-            vDisplayStart <= 9'(videoout_settings.vDisplayRange[9:0]  - pal60offset);
-            vDisplayEnd   <= 9'(videoout_settings.vDisplayRange[19:10] - pal60offset);
+            startNew = 9'(videoout_settings.vDisplayRange[9:0]  - pal60offset);
+            endNew   = 9'(videoout_settings.vDisplayRange[19:10] - pal60offset);
          end else begin
-            vDisplayStart <= 9'd5;
-            vDisplayEnd   <= 9'd260;
+            startNew = 9'd5;
+            endNew   = 9'd260;
          end
+      end
+      // display start moved to a line that already passed, right before the picture starts (Ridge Racer Turbo adjust screen):
+      // keep the old range until this picture ends, otherwise the whole field is lost. The new range applies from the next field.
+      if (preStart && startNew < vDisplayStart) begin
+         holdStart <= 1'b1;
+      end else if (!holdStart) begin
+         vDisplayStart <= startNew;
+         vDisplayEnd   <= endNew;
       end
 
       newLineTrigger <= 1'b0;
@@ -367,6 +381,9 @@ module gpu_videoout_async
          rep_GPUSTAT_InterlaceField <= videoout_ss_in.GPUSTAT_InterlaceField;
 
          vdisp            <= videoout_ss_in.vdisp;
+         displayStarted   <= ~videoout_ss_in.inVsync;
+         preStart         <= 1'b0;
+         holdStart        <= 1'b0;
 
          allowunpause     <= 1'b1;
          unpauseCnt       <= 2'd3;
@@ -469,6 +486,11 @@ module gpu_videoout_async
                isVsync     = 1'b1;
             end
 
+            startedNew = displayStarted;
+            if (vdisp != 9'd0 && vdispNew == 9'd0) startedNew = 1'b0;
+            if (!isVsync)                           startedNew = 1'b1;
+            displayStarted <= startedNew;
+
             if (!isVsync) begin
                if (videoout_settings.GPUSTAT_VerRes) begin
                   if (rep_interlacedDisplayField)
@@ -486,6 +508,7 @@ module gpu_videoout_async
                if (isVsync) begin
                   req_fetch      <= 1'b0;
                   rep_irq_VBLANK <= 1'b1;
+                  holdStart      <= 1'b0;
                   if (mode480i)
                      interlacedDisplayFieldNew = ~rep_GPUSTAT_InterlaceField;
                   else
@@ -533,6 +556,8 @@ module gpu_videoout_async
             newLineTrigger <= 1'b1;
 
             vdispNew = vdispNew + 9'd1;
+            // next line starts the picture
+            preStart <= vdispNew == vDisplayStart && isVsync && !startedNew;
             // GPUSTAT_DrawingOddline in interlaced mode is set 1 line before vsync ends (tested on 7502 PAL console)
             if (mode480i) begin
                if (vdispNew == vDisplayStart) begin
