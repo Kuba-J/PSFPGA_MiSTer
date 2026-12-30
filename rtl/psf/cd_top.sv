@@ -214,6 +214,7 @@ module cd_top (
    logic        calcSeekTime              = 1'b0;
    logic        addSeekTime               = 1'b0;
    logic        limitDelayTime            = 1'b0;
+   logic        seekOverlap               = 1'b0;
 
    logic [18:0] currentLBA;                         // 0..524287
    logic [18:0] physicalLBA;
@@ -1362,7 +1363,8 @@ module cd_top (
             end
          end else if (working) begin // second processing of recurring commands
             if (workDelay > 25'd0) begin
-               workDelay <= workDelay - 25'd1;
+               if (workCommand != 8'h07 || driveState != DRIVE_SPINNINGUP || workDelay > 25'd200) // MotorOn completes when the spin-up does
+                  workDelay <= workDelay - 25'd1;
                if (workCommand == 8'h1A) begin // GetID
                   // todo: do region check here...but why?
                   if (workDelay == 25'd10) FifoResponse_reset <= 1'b1;
@@ -1759,6 +1761,7 @@ module cd_top (
 
          calcSeekTime    <= 1'b0;
          addSeekTime     <= 1'b0;
+         seekOverlap     <= 1'b0;
 
          allow_speedhack <= 1'b0;
          Xa_playing      <= 1'b0;
@@ -2042,7 +2045,13 @@ module cd_top (
                   driveDelay     <= driveREADSPEED - 27'd2 + driveDelay;
                   limitDelayTime <= 1'b1;
                end else if (driveState == DRIVE_SPEEDCHANGEORTOCREAD && (!seekOnDiskPlay && !playAfterSeek)) begin
-                  driveDelay <= driveREADSPEED - 27'd2 + driveDelay;
+                  if (internalStatus[1]) begin
+                     // with the motor on, the seek overlaps with the speed change or TOC read, the longer one counts (as in DuckStation, verified on hardware)
+                     driveDelay  <= driveDelay;
+                     seekOverlap <= 1'b1;
+                  end else begin
+                     driveDelay <= driveREADSPEED - 27'd2 + driveDelay;
+                  end
                end
             end
 
@@ -2073,7 +2082,12 @@ module cd_top (
          end
 
          if (addSeekTime) begin
-            if (limitDelayTime && (int'(driveDelay) + int'(driveREADSPEED) * int'(seekTimeMul)) > 22880000) // max seek time
+            seekOverlap <= 1'b0;
+            if (seekOverlap) begin
+               if (int'(driveDelay) < int'(driveREADSPEED) * int'(seekTimeMul))
+                  driveDelay <= 27'(int'(driveREADSPEED) * int'(seekTimeMul));
+            end
+            else if (limitDelayTime && (int'(driveDelay) + int'(driveREADSPEED) * int'(seekTimeMul)) > 22880000) // max seek time
                driveDelay <= 27'd22880000;
             else
                driveDelay <= 27'(int'(driveDelay) + int'(driveREADSPEED) * int'(seekTimeMul));
@@ -2223,8 +2237,8 @@ module cd_top (
          if (startMotor || cmdStartMotor) begin
             if (driveState != DRIVE_SPINNINGUP) begin
                driveState     <= DRIVE_SPINNINGUP;
-               driveDelay     <= 27'(44100 * 300);
-               driveDelayNext <= 27'(44100 * 300);
+               driveDelay     <= 27'd75270999; // spin-up from stop, ~2.2 s measured on a real SCPH-5501 (MotorOn after Stop)
+               driveDelayNext <= 27'd75270999;
                driveBusy      <= 1'b1;
             end
          end
@@ -2248,9 +2262,9 @@ module cd_top (
                end else if (driveState != DRIVE_SEEKIMPLICIT) begin
                   // todo: add time? for now just set new time, it's very long anyway
                   if (newMode[7])
-                     driveDelay <= 27'd18627840;
+                     driveDelay <= 27'd22353408; // 0.66 s to double speed (SCPH-5501: SeekL right after the change 603-726 ms)
                   else
-                     driveDelay <= 27'd28111104;
+                     driveDelay <= 27'd19982592; // 0.59 s to single speed (SCPH-5501: SeekL right after the change 517-659 ms)
                   if (driveState == DRIVE_IDLE) begin
                      driveState <= DRIVE_SPEEDCHANGEORTOCREAD;
                      driveBusy  <= 1'b1;
