@@ -379,9 +379,9 @@ reg [STATE_W-1:0] next_state_r;
 reg               output_stall_r;
 
 // External bus (CD-ROM, SPU, EXP2 1F802xxx): timed by psf_extbus from the memory control
-// registers, as the PS1 / PSX_MiSTer memorymux. A write goes to the device at once and is taken
+// registers (psx-spx). A write goes to the device at once and is taken
 // when the external bus takes it; a read answers when its bus time is over. A CD-ROM read goes to the
-// controller at the end of its read delay (memorymux EXT_READ_NEXT, STATE_EXTRD until then), so it
+// controller at the end of its read delay (STATE_EXTRD until then), so it
 // sees what the register holds then (interrupt flags set during the delay); the CD-ROM answers at
 // once. The other devices are read at the start (the SPU needs the bus time to answer).
 wire addr_ext_w   = addr_cdrom_w | addr_spu_w | addr_atcons_w | addr_exp2_w | addr_uart_w;
@@ -391,7 +391,7 @@ reg  ext_rd_d1_q, ext_rd_d2_q;
 reg  ext_have_q;
 reg  [31:0] ext_rdata_q;
 
-// Bus model (PSX_MiSTer memorymux): an internal I/O write occupies the bus
+// Internal I/O takes about 3 cycles on the console (ps1-tests access-time): a write occupies the bus
 // for one cycle (it is posted: acknowledged as soon as the device takes the
 // strobe), an internal I/O read completes when the device returns data.
 // The next access is accepted in the same cycle that the current one
@@ -688,7 +688,7 @@ assign {src_uart_w, src_mc1_w, src_joy_w, src_sio_w, src_mc2_w, src_irq_w, src_d
 wire src_dummy_w = src_mc2_w | src_exp2_w;
 
 //-----------------------------------------------------------------
-// Memory control registers 1F801000..1F801020 (PSX_MiSTer memctrl.vhd: reset values, writable bits).
+// Memory control registers 1F801000..1F801020, reset values and writable bits from psx-spx.
 // Answered here like the other internal registers; the delay registers drive the DMA timing model.
 //-----------------------------------------------------------------
 reg [31:0] mc_q [0:8];
@@ -881,7 +881,7 @@ begin
     if (~inport_stall_o)
         ext_q <= addr_ext_w & inport_stb_i;
     // read data: the device answers one clock after its strobe; kept until the bus time is over.
-    // The CPU gets it 2 clocks after the memorymux ext_done (as the internal read: done + 2).
+    // The CPU gets it 2 clocks after the end of the bus time, as for an internal read.
     ext_rd_d1_q <= ext_rd_done_w;
     ext_rd_d2_q <= ext_rd_d1_q;
     if (accept_w)

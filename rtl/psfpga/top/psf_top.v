@@ -748,10 +748,9 @@ else if (cpu_i_rvalid_arb_w && cpu_i_rready_arb_w && cpu_i_rlast_arb_w)
 
 
 //-----------------------------------------------------------------
-// BIOS ROM fetch time. The PS1 runs its BIOS straight from the 8 bit BIOS ROM: PSX_MiSTer
-// (memorymux.vhd) gives every instruction fetch from the BIOS (1FC00000-1FC7FFFF) 25 wait cycles
-// after the memory answered (26 when the previous access was not a BIOS fetch); a cached BIOS
-// fetch fills only the fetched word, so every instruction is a fetch. Here the BIOS comes from DDR3
+// BIOS ROM fetch time. The PS1 runs its BIOS straight from the 8 bit ROM, a 32 bit read
+// takes about 25 cycles (ps1-tests access-time: 24.9), one more when the previous access was
+// somewhere else. Here the BIOS comes from DDR3
 // through the L2 cache in a few cycles, so BIOS code and every BIOS time-out loop ran several times
 // faster than on the console.
 // An I-cache read of the BIOS is answered word by word no earlier than that: first word BIOS_FETCH

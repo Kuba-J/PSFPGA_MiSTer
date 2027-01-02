@@ -4,7 +4,7 @@
 //
 //  config bus : pipelined wishbone. The SPU registers are 16 bit; a 32 bit access is split in
 //               two 16 bit accesses. The request is held with stall until it is done, then it is
-//               accepted and acknowledged on the next cycle (same scheme as psf_bus_seq).
+//               accepted and acknowledged on the next cycle.
 //  DMA4 m2p   : 32 bit words -> two 16 bit SPUDACK writes into the SPU transfer FIFO
 //  DMA4 p2m   : SPUDREQ pulses carry 16 bit RAM data -> packed into 32 bit words
 // ---------------------------------------------------------------------------------------------
@@ -293,8 +293,8 @@ reg   [4:0] pr_count = 0;
 reg         pr_draining = 0;
 assign dma_read_ready = !reset && dma_read_mode && pr_draining && (pr_count != 0);
 assign dma_read_fill = !reset && dma_read_mode && !pr_draining;
-// Outside DMA read mode the transfer FIFO has no data for the DMA: the word reads as 0 (PSX_MiSTer
-// returns 0 from an empty FIFO) and the channel completes as on the console. DREQ stays off.
+// Outside DMA read mode the transfer FIFO has no data for the DMA: the word reads as 0
+// and the channel still completes. DREQ stays off.
 assign p2m_valid_o = dma_read_ready || (!reset && !dma_read_mode);
 assign p2m_data_o  = dma_read_mode ? pr_mem[pr_rp] : 32'd0;
 assign p2m_dreq_o  = dma_read_ready;

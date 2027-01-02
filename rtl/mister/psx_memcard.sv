@@ -1,18 +1,9 @@
-// ---------------------------------------------------------------------------------------------
-// psx_memcard : Shared two-slot PSX memory card engine (128KB per slot),
-//               modelled after PSX_MiSTer (Robert Peip: joypad_mem.vhd + memcard.vhd).
+// PS1 memory cards, two slots
+// Author: Kuba-J
 //
-// * Serial side: shares SEL/CLK/CMD with the pad emulator and answers transactions whose first
-//   byte is 81h (DAT/ACK are open drain -> AND with the pad). Commands 52h (read sector),
-//   57h (write sector) and 53h (identify); flag byte 08h until the first write.
-// * Card images live in DDR3 at BASE and BASE + 128KB (BASE aligned to 256KB). The addressed sector is fetched into a 128 byte buffer
-//   after the address bytes of a read, and written back after the 128 data bytes of a write.
-// * SD side (hps_io slot with BLKSZ=3 -> 1KB blocks, 128 blocks): 'load' copies the mounted
-//   file into DDR3, 'save' copies DDR3 back into the file (only if the game wrote something).
-//
-// Everything runs on clk (= clk2x, DDR arbiter domain). SIO lines and sd_buff_* come from
-// clk1x registers (clk2x is phase aligned to clk1x).
-// ---------------------------------------------------------------------------------------------
+// Card images are kept in DDR3, loaded from and saved to the SD card in 1 KB blocks.
+// Protocol from "Controllers and Memory Cards" in psx-spx.
+// License: GPLv2
 module psx_memcard #(parameter [27:0] BASE = 28'h3480000, parameter ACK_DELAY = 1000, parameter ACK_LEN = 200)
 (
 	input             clk,
@@ -80,67 +71,88 @@ generate for (g = 0; g < 8; g = g + 1) begin : g_sec
 	psx_memcard_lane u_lane (.clk(clk), .we(we), .wa(wa), .d(wd), .ra(sec_ra), .q(sec_w[g*8 +: 8]));
 end endgenerate
 
-// =============================================================================== serial protocol
-localparam [4:0]
-	IDLE = 0, COMMAND = 1,
-	RID1 = 2, RID2 = 3, RADDR1 = 4, RADDR2 = 5, RACK1 = 6, RACK2 = 7, RCONF1 = 8, RCONF2 = 9, RDATA = 10, RCHK = 11, REND = 12,
-	WID1 = 13, WID2 = 14, WADDR1 = 15, WADDR2 = 16, WDATA = 17, WCHK = 18, WACK1 = 19, WACK2 = 20, WEND = 21,
-	OFF = 22,
-	IID1 = 23, IID2 = 24, IACK1 = 25, IACK2 = 26, ID0 = 27, ID1 = 28, ID2 = 29, ID3 = 30;
+// card protocol
+localparam [1:0] READ = 2'd0, WRITE = 2'd1, GETID = 2'd2;
 
-reg  [4:0] state = IDLE;
-reg  [1:0] fresh = 2'b11;
-reg        serial_slot = 0;
-reg        sector_slot = 0;
-reg  [9:0] sector_addr;
-wire       selected = !sel_n && (slot == serial_slot) && available[slot];
-reg dat_q = 1'b1, ack_n_q = 1'b1;
-assign dat = selected ? dat_q : 1'b1;
-assign ack_n = selected ? ack_n_q : 1'b1;
-reg  [7:0] last_rx;
-reg  [9:0] card_addr;
-reg        addr_valid; // Sony cards reject sector addresses above 03FFh
-reg  [6:0] idx;
-reg  [7:0] chk;
-reg  [7:0] resp;
-reg  [2:0] bitcnt;
-reg  [7:0] rx, tx;
-reg        pclk_q;
-reg  [9:0] ackcnt;
-reg  [1:0] ackstate;
-reg        ack_wait_sector = 0;
-reg        write_ok = 0;
+reg   [7:0] pos = 0;                  // byte number in the transfer
+reg   [1:0] kind = READ;
+reg         on = 1;                   // card is addressed
+reg   [2:0] bitcnt;
+reg   [7:0] rx, tx, last_rx;
+reg         pclk_q;
+reg         dat_q = 1'b1, ack_n_q = 1'b1;
+reg  [10:0] ack_t;
+reg         ack_hold = 0;             // ACK waits for the sector
+reg   [9:0] card_addr;
+reg         addr_valid;               // 000h - 3FFh
+reg   [6:0] idx;
+reg   [7:0] chk;
+reg         write_ok = 0;
+reg   [1:0] fresh = 2'b11;            // card was not written yet
+reg   [1:0] any_write = 0;
+reg         serial_slot = 0;
+reg         sector_slot = 0;
+reg   [9:0] sector_addr;
+reg         rd_tgl = 0, wr_tgl = 0;   // requests to the SD / DDR part
 
-// Byte-level SIO flow control: includes the deferred sector-read/write ACK.
-// A command with no ACK releases the hold immediately.
-always @(posedge clk) tx_hold <= !reset && selected && (ackstate != 2'd0);
+localparam [10:0] ACK_LOW = ACK_LEN + 1'd1, ACK_ALL = ACK_DELAY + ACK_LEN + 1'd1;
 
-reg        rd_tgl = 0, wr_tgl = 0;        // sector requests to the engine
-reg  [1:0] any_write = 0;
+wire        selected = !sel_n && (slot == serial_slot) && available[slot];
+assign dat   = dat_q   | ~selected;
+assign ack_n = ack_n_q | ~selected;
+always @(posedge clk) tx_hold <= !reset && selected && (ack_t != 0 || !ack_n_q);
 
-wire [7:0] rx_byte  = {cmd, rx[7:1]};
-wire [7:0] sec_byte = sec_w[{idx[2:0], 3'b000} +: 8];
+wire  [7:0] rx_byte  = {cmd, rx[7:1]};
+wire  [7:0] sec_byte = sec_w[{idx[2:0], 3'b000} +: 8];
 
+// positions, the 128 data bytes start at 10 (read) or 6 (write)
+wire        is_rd    = (kind == READ);
+wire        is_wr    = (kind == WRITE);
+wire        rd_data  = is_rd && (pos >= 8'd10) && (pos < 8'd138);
+wire        wr_data  = is_wr && (pos >= 8'd6)  && (pos < 8'd134);
+wire  [7:0] end_pos  = is_rd ? (addr_valid ? 8'd139 : 8'd9) : is_wr ? 8'd137 : 8'd9;
+wire  [7:0] addr_xor = {6'd0, card_addr[9:8]} ^ card_addr[7:0];
+
+reg   [7:0] resp;
 always @* begin
-	case (state)
-		COMMAND:               resp = {4'd0, fresh[serial_slot], 3'd0};
-		RID1, WID1, IID1:      resp = 8'h5A;
-		RID2, WID2, IID2:      resp = 8'h5D;
-		RADDR1, WADDR1:        resp = 8'h00;
-		RADDR2, WADDR2, WDATA: resp = last_rx;
-		RACK1, WACK1, IACK1:    resp = 8'h5C;
-		RACK2, WACK2, IACK2:    resp = 8'h5D;
-		RCONF1:                resp = addr_valid ? {6'd0, card_addr[9:8]} : 8'hFF;
-		RCONF2:                resp = addr_valid ? card_addr[7:0] : 8'hFF;
-		RDATA:                 resp = sec_byte;
-		RCHK:                  resp = chk;
-		WCHK:                  resp = last_rx; // echo final data byte, per SIO card protocol
-		REND:                  resp = 8'h47;
-		WEND:                  resp = !addr_valid ? 8'hFF : write_ok ? 8'h47 : 8'h4E;
-		ID0:                   resp = 8'h04;
-		ID1, ID2:              resp = 8'h00;
-		ID3:                   resp = 8'h80;
-		default:               resp = 8'hFF;
+	resp = 8'hFF;
+	case (pos)
+		8'd0: ;
+		8'd1: resp = {4'd0, fresh[serial_slot], 3'd0};
+		8'd2: resp = 8'h5A;
+		8'd3: resp = 8'h5D;
+		default:
+			case (kind)
+				READ:
+					if (rd_data) resp = sec_byte;
+					else case (pos)
+						8'd4:   resp = 8'h00;
+						8'd5:   resp = last_rx;
+						8'd6:   resp = 8'h5C;
+						8'd7:   resp = 8'h5D;
+						8'd8:   resp = addr_valid ? {6'd0, card_addr[9:8]} : 8'hFF;
+						8'd9:   resp = addr_valid ? card_addr[7:0] : 8'hFF;
+						8'd138: resp = chk;
+						8'd139: resp = 8'h47;
+						default: ;
+					endcase
+				WRITE:
+					case (pos)
+						8'd4:    resp = 8'h00;
+						8'd135:  resp = 8'h5C;
+						8'd136:  resp = 8'h5D;
+						8'd137:  resp = !addr_valid ? 8'hFF : write_ok ? 8'h47 : 8'h4E;
+						default: resp = last_rx;
+					endcase
+				default:
+					case (pos)
+						8'd4:    resp = 8'h5C;
+						8'd5:    resp = 8'h5D;
+						8'd6:    resp = 8'h04;
+						8'd9:    resp = 8'h80;
+						default: resp = 8'h00;
+					endcase
+			endcase
 	endcase
 end
 
@@ -159,117 +171,101 @@ assign sf_we  = (es == E_SRDW) && c_dout_ready;
 wire sector_busy = sec_pending || es == E_SRD || es == E_SRDW || es == E_SWR;
 assign sector_urgent = sector_busy;
 
+
 always @(posedge clk) begin
-	pclk_q <= pclk;
+	pclk_q      <= pclk;
 	serial_slot <= slot;
-	// Flags are per card, not per SIO transaction.
-	for (integer k = 0; k < 2; k = k + 1)
-		if (reset || !available[k]) fresh[k] <= 1'b1;
+	sw_we       <= 1'b0;
+	if (reset) fresh <= 2'b11;
+	else       fresh <= fresh | ~available;
 
-	sw_we <= 1'b0;
+	// ACK, held until the sector is there
+	if (ack_t != 0 && !(ack_t == ACK_LOW + 1'd1 && ack_hold && sector_busy)) ack_t <= ack_t - 1'd1;
+	ack_n_q <= ~((ack_t != 0) && (ack_t <= ACK_LOW));
 
-	if (reset || !selected) begin
-		bitcnt   <= 3'd0;
-		state    <= IDLE;
-		dat_q      <= 1'b1;
-		ack_n_q    <= 1'b1;
-		ackstate <= 2'd0;
-		ack_wait_sector <= 1'b0;
-		write_ok <= 1'b0;
-		addr_valid <= 1'b0;
-	end else begin
-		case (ackstate)
-			2'd1: if (ackcnt != 0) ackcnt <= ackcnt - 1'd1;
-			      else if (!ack_wait_sector || !sector_busy) begin
-			          ack_n_q <= 1'b0; ackcnt <= ACK_LEN[9:0]; ackstate <= 2'd2;
-			      end
-			2'd2: if (ackcnt == 0) begin ack_n_q <= 1'b1; ackstate <= 2'd0; end else ackcnt <= ackcnt - 1'd1;
-			default: ;
-		endcase
+	if (pclk_q & ~pclk) begin
+		dat_q <= ~on | ((bitcnt == 0) ? resp[0] : tx[0]);
+		tx    <= {1'b1, (bitcnt == 0) ? resp[7:1] : tx[7:1]};
+		if (bitcnt == 0 && rd_data) chk <= chk ^ resp;
+	end
 
-		// falling edge: next bit on DAT
-		if (pclk_q & ~pclk) begin
-			if (state != OFF) begin
-				if (bitcnt == 3'd0) begin
-					tx  <= {1'b1, resp[7:1]};
-					dat_q <= resp[0];
-					if (state == RDATA) chk <= chk ^ resp;
-				end else begin
-					dat_q <= tx[0];
-					tx  <= {1'b1, tx[7:1]};
-				end
-			end else
-				dat_q <= 1'b1;
-		end
+	if (~pclk_q & pclk) begin
+		rx     <= rx_byte;
+		bitcnt <= bitcnt + 1'd1;
+		if (bitcnt == 3'd7 && on) begin
+			last_rx  <= rx_byte;
+			pos      <= pos + 1'd1;
+			ack_t    <= ACK_ALL;
+			ack_hold <= 1'b0;
 
-		// rising edge: sample CMD
-		if (~pclk_q & pclk) begin
-			rx     <= rx_byte;
-			bitcnt <= bitcnt + 1'd1;
-			if (bitcnt == 3'd7) begin
-				last_rx  <= rx_byte;
-				ackstate <= 2'd1;
-				ackcnt   <= ACK_DELAY[9:0];
-				ack_wait_sector <= 1'b0;
-				case (state)
-					IDLE:    if (rx_byte != 8'h81 || sector_busy) begin state <= OFF; ackstate <= 2'd0; end else state <= COMMAND;
-					COMMAND: if (rx_byte == 8'h52) state <= RID1;
-					         else if (rx_byte == 8'h57) state <= WID1;
-					         else if (rx_byte == 8'h53) state <= IID1;
-					         else begin state <= OFF; ackstate <= 2'd0; end
-					RID1:    state <= RID2;
-					RID2:    state <= RADDR1;
-					RADDR1:  begin state <= RADDR2; card_addr[9:8] <= rx_byte[1:0]; addr_valid <= (rx_byte[7:2] == 6'd0); end
-					RADDR2:  begin state <= RACK1; card_addr[7:0] <= rx_byte; if (addr_valid) begin rd_tgl <= ~rd_tgl; sector_slot <= serial_slot; sector_addr <= {card_addr[9:8], rx_byte}; end end
-					RACK1:   begin state <= RACK2; ack_wait_sector <= 1'b1; end
-					RACK2:   state <= RCONF1;
-					RCONF1:  state <= RCONF2;
-					RCONF2:  if (!addr_valid) begin state <= OFF; ackstate <= 2'd0; end
-					         else begin state <= RDATA; idx <= 7'd0; chk <= {6'd0, card_addr[9:8]} ^ card_addr[7:0]; end
-					RDATA:   begin idx <= idx + 1'd1; if (idx == 7'd127) state <= RCHK; end
-					RCHK:    state <= REND;
-					REND:    state <= IDLE; // final read ACK, matching PSX MiSTer joypad_mem READEND
-					WID1:    state <= WID2;
-					WID2:    state <= WADDR1;
-					WADDR1:  begin state <= WADDR2; card_addr[9:8] <= rx_byte[1:0]; addr_valid <= (rx_byte[7:2] == 6'd0); end
-					WADDR2:  begin state <= WDATA;  card_addr[7:0] <= rx_byte; idx <= 7'd0; chk <= {6'd0, card_addr[9:8]} ^ rx_byte; end
-					WDATA:   begin
-					            sw_we <= 1'b1; sw_a <= idx; sw_d <= rx_byte;
-					            chk <= chk ^ rx_byte;
-					            idx <= idx + 1'd1;
-					            if (idx == 7'd127) state <= WCHK;
-					         end
-					WCHK:    begin
-					            state <= WACK1;
-					            write_ok <= addr_valid && (rx_byte == chk);
-					            if (addr_valid && rx_byte == chk) begin
-					                fresh[serial_slot] <= 1'b0;
-					                sector_slot <= serial_slot;
-					                sector_addr <= card_addr;
-					                wr_tgl <= ~wr_tgl;
-					                ack_wait_sector <= 1'b1;
-					            end
-					         end
-					IID1:    state <= IID2;
-					IID2:    state <= IACK1;
-					IACK1:   state <= IACK2;
-					IACK2:   state <= ID0;
-					ID0:     state <= ID1;
-					ID1:     state <= ID2;
-					ID2:     state <= ID3;
-					ID3:     begin state <= OFF; ackstate <= 2'd0; end
-					WACK1:   state <= WACK2;
-					WACK2:   state <= WEND;
-					WEND:    begin state <= OFF; ackstate <= 2'd0; end   // last byte: no ACK
-					default: begin state <= OFF; ackstate <= 2'd0; end
+			case (pos)
+				8'd0: if (rx_byte != 8'h81 || sector_busy) begin on <= 1'b0; ack_t <= 0; end
+				8'd1: case (rx_byte)
+					8'h52:   kind <= READ;
+					8'h57:   kind <= WRITE;
+					8'h53:   kind <= GETID;
+					default: begin on <= 1'b0; ack_t <= 0; end
 				endcase
+				8'd4: if (kind != GETID) begin
+					card_addr[9:8] <= rx_byte[1:0];
+					addr_valid     <= (rx_byte[7:2] == 0);
+				end
+				8'd5: if (kind != GETID) begin
+					card_addr[7:0] <= rx_byte;
+					idx            <= 0;
+					chk            <= {6'd0, card_addr[9:8]} ^ rx_byte;
+					if (is_rd && addr_valid) begin
+						sector_slot <= serial_slot;
+						sector_addr <= {card_addr[9:8], rx_byte};
+						rd_tgl      <= ~rd_tgl;
+					end
+				end
+				8'd6: if (is_rd) ack_hold <= 1'b1;
+				8'd9: if (is_rd) chk <= addr_xor;
+				default: ;
+			endcase
+
+			if (rd_data | wr_data) idx <= idx + 1'd1;
+			if (wr_data) begin
+				sw_we <= 1'b1;
+				sw_a  <= idx;
+				sw_d  <= rx_byte;
+				chk   <= chk ^ rx_byte;
+			end
+			if (is_wr && pos == 8'd134) begin
+				write_ok <= 1'b0;
+				if (addr_valid && rx_byte == chk) begin
+					write_ok           <= 1'b1;
+					fresh[serial_slot] <= 1'b0;
+					sector_slot        <= serial_slot;
+					sector_addr        <= card_addr;
+					wr_tgl             <= ~wr_tgl;
+					ack_hold           <= 1'b1;
+				end
+			end
+
+			// last byte, only a finished read is acknowledged
+			if (pos == end_pos) begin
+				if (is_rd && addr_valid) pos <= 0;
+				else begin on <= 1'b0; ack_t <= 0; end
 			end
 		end
+	end
 
+	if (reset || !selected) begin
+		pos        <= 0;
+		on         <= 1'b1;
+		bitcnt     <= 0;
+		dat_q      <= 1'b1;
+		ack_n_q    <= 1'b1;
+		ack_t      <= 0;
+		ack_hold   <= 1'b0;
+		write_ok   <= 1'b0;
+		addr_valid <= 1'b0;
 	end
 end
 
-// =============================================================================== DDR / SD engine
+// DDR3 and SD card
 // 1KB SD block buffer, 512 x 16: one write port, one read port (muxed by engine state)
 reg  [15:0] sdbuf [0:511];
 reg  [8:0]  e_ra;
@@ -488,7 +484,7 @@ end
 
 endmodule
 
-// One byte of the sector buffer. In a module of its own: Quartus ignores ramstyle inside a generate loop.
+// sector buffer, one byte lane (Quartus ignores ramstyle in a generate loop)
 module psx_memcard_lane
 (
 	input        clk,

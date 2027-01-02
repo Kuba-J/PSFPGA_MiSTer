@@ -4,7 +4,7 @@
 //            CD-ROM and video output: this project.
 //
 // Clocks : clk1x 33.8688 MHz (system), clk2x 67.7376 MHz (DDR3, parts of SPU/MDEC/video),
-//          clkvid (video output, from the PSX_MiSTer video PLL)
+//          clkvid 53.69 / 53.20 MHz (video output, NTSC / PAL)
 //
 // DDR3 map (byte offsets inside the core's 256MB window):
 //   0x0000000 main RAM (2MB, mirrored by ps-fpga mem_remap)
@@ -13,7 +13,7 @@
 //   0x3480000 memory card 1 (128KB)
 //   0x34A0000 memory card 2 (128KB)
 //
-// License: GPLv2 (PSX_MiSTer, PS-FPGA GPU/GTE), BSD (ultraembedded parts) - see README
+// License: GPLv2, BSD (ultraembedded parts) - see README
 // ---------------------------------------------------------------------------------------------
 module psf_core
 (
@@ -105,7 +105,7 @@ module psf_core
 	output     [15:0] joy1_rumble,
 	output     [15:0] joy2_rumble,
 
-	// CD-ROM (HPS streaming, same protocol as the official PSX core)
+	// CD-ROM (HPS streaming, PSX protocol of Main_MiSTer)
 	input             hasCD,
 	input             LIDopen,
 	input       [1:0] region,

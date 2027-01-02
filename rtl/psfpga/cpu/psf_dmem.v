@@ -113,8 +113,7 @@ always @ (posedge clk_i )
 if (rst_i)
     posted_wr_q <= 1'b0;
 else
-    // All writes are posted, I/O included (PS1 write queue; PSX_MiSTer memorymux posts internal I/O
-    // writes in 1 cycle): the CPU continues once the request FIFO has taken the write. Order is kept,
+    // All writes are posted, I/O included (PS1 write queue): the CPU continues once the request FIFO has taken the write. Order is kept,
     // a later read waits in the FIFO until the write is answered.
     posted_wr_q <= !mem_isolate_i && (mem_wr_i != 4'b0) && mem_accept_o;
 
@@ -268,8 +267,8 @@ wire      rd_is_ram_w = req_w[69];
 wire      rd_is_io_w  = (req_w[28:12] == 17'h1F801);
 wire      rd_is_ext_w = rd_is_io_w && ((req_w[11:4] == 8'h80) || (req_w[11:10] == 2'b11));
 wire      rd_is_int_w = rd_is_io_w && !rd_is_ext_w;
-// BIOS ROM data read (1FC00000-1FC7FFFF): the console reads the 8 bit BIOS ROM; PSX_MiSTer waits
-// 1 / 9 / 25 cycles for an 8 / 16 / 32 bit read after the memory answered (+5 as a RAM read).
+// BIOS ROM data read (1FC00000-1FC7FFFF): the ROM is 8 bit wide, an 8 / 16 / 32 bit read takes
+// 7.6 / 12.9 / 24.9 cycles on the console (ps1-tests access-time).
 wire      rd_is_bios_w = (req_w[28:19] == 10'h3F8);
 wire [5:0] bios_rd_min_w = req_size_w[0] ? 6'd6 : req_size_w[1] ? 6'd14 : 6'd30;
 reg       rd_ram_pend_q;

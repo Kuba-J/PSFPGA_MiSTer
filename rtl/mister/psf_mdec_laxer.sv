@@ -31,7 +31,7 @@ module psf_mdec_laxer
 wire        dma0req, dma1req;
 wire [31:0] mdec_out;
 
-localparam AW = 9;                        // 512 words (PSX_MiSTer: 512)
+localparam AW = 9;                        // 512 words
 localparam [AW:0] DEPTH = 10'd512;
 localparam [AW:0] ROOM  = 10'd448;        // request a block only with >= 64 free words
 

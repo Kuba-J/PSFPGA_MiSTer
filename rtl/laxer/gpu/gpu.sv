@@ -602,7 +602,7 @@ wire   gpuReadySendToCPU;
 wire   gpuCmdReceived   = isFifoEmpty32 && !parserWaitingParams && !abort_work;
 wire   gpuReadyForBlock = gpuCmdReceived && (emulated_wait_work || isCopyCVActive);
 
-// DMA request as GPUSTAT.25 (PSX_MiSTer gpu_dmaRequest): direction 1 = FIFO not full, 2 = ready for a DMA block.
+// DMA request as GPUSTAT.25 (psx-spx): direction 1 = FIFO not full, 2 = ready for a DMA block.
 assign gpu_m2p_dreq_i   = (((GPU_REG_DMADirection == DMA_CPUtoGP0) && gpuReadyForBlock) ||
                            ((GPU_REG_DMADirection == DMA_FIFO) && canWriteFIFO)) && !abort_work;
 assign gpu_m2p_accept_i = inst_fifo_space_w && !abort_request;

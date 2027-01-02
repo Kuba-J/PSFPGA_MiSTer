@@ -1,239 +1,144 @@
-//-----------------------------------------------------------------
-// psf_extbus : timing of the PS1 external bus (CD-ROM 1F801800, SPU 1F801C00, EXP2 1F802000)
+// PS1 external bus timing (CD-ROM, SPU, EXP2)
+// Author: Kuba-J
 //
-// Cycle for cycle the external bus state machine of PSX_MiSTer memorymux.vhd (Robert Peip): the
-// delay register of the region (1F801014 SPU / 1F801018 CDROM / 1F80101C EXP2) and COM_DELAY
-// (1F801020) give the read / write times, 16 bit regions take two steps for a 32 bit access,
-// 8 bit regions up to four, recovery (RecP) and float times delay the next external access.
-// Only the timing is made here; the device itself is accessed by iomux as before.
-//
-// start_i is the clock in which iomux takes the access (memorymux dispatch, cycle 0). The memorymux
-// main state (BUSREADEXTERNAL / BUSWRITEEXTERNAL) is main_q from the next clock on.
-//   rd_done_o  : memorymux ext_done (read data to the CPU in this memorymux cycle)
-//   wr_free_o  : memorymux leaves BUSWRITEEXTERNAL in this cycle (the write is taken, the external
-//                bus goes on in the background)
+// Access times from the delay registers and COM_DELAY, see "Memory Control" in psx-spx.
 // License: GPLv2
-//-----------------------------------------------------------------
 module psf_extbus
 (
      input           clk_i
     ,input           rst_i
 
-    ,input           start_i         // external access taken
-    ,input           start_rd_i      // 1: read, 0: write
-    ,input  [  3:0]  start_sel_i     // byte lanes (write mask / read size)
-    ,input  [ 13:0]  memctrl_i       // delay register of the region
-    ,input  [ 15:0]  com_delay_i     // COM_DELAY (com0..com3)
-    ,input           ram_access_i    // CPU data access to main RAM taken (clears lastactive)
-    ,input           int_access_i    // CPU access to the internal bus taken (clears lastactive)
+    ,input           start_i         // new access
+    ,input           start_rd_i
+    ,input  [  3:0]  start_sel_i
+    ,input  [ 13:0]  memctrl_i
+    ,input  [ 15:0]  com_delay_i
+    ,input           ram_access_i
+    ,input           int_access_i
 
     ,output          rd_done_o
-    ,output          rd_go_o         // read strobe on the bus: the device is read now (end of the read delay)
-    ,output          wr_free_o
-    ,output          idle_o          // nothing pending, external bus idle
+    ,output          rd_go_o         // device is read in this clock
+    ,output          wr_free_o       // write taken
+    ,output          idle_o
 );
 
-localparam M_IDLE = 2'd0, M_RD = 2'd1, M_WR = 2'd2;
+reg          wait_q;                 // access waits for the bus
+reg          rd_q;
+reg  [ 3:0]  sel_q;
+reg  [13:0]  dly_q;
+reg          reading_q;
+reg  [ 8:0]  time_q;                 // clocks left
+reg  [ 5:0]  rec_q;                  // recovery before the next access
+reg  [ 5:0]  rec_next_q;
+reg          rec_end_q;
+reg          rec_edge_q;             // recovery ends together with the write
+reg          same_q;                 // CPU has not used RAM or the internal bus since the last read
 
-localparam E_IDLE = 3'd0, E_WRITE_PREWAIT = 3'd1, E_WRITE = 3'd2, E_WRITE_WAIT = 3'd3,
-           E_READ_NEXT = 3'd4, E_READ = 3'd5, E_READ_WAIT = 3'd6;
+// delay register
+wire [5:0] wr_w    = {2'd0, dly_q[3:0]} + 6'd1;
+wire [5:0] acc_w   = {2'd0, dly_q[7:4]};
+wire       use0_w  = dly_q[8];
+wire       use1_w  = dly_q[9];
+wire       use2_w  = dly_q[10];
+wire       use3_w  = dly_q[11];
+wire       wide_w  = dly_q[12];
 
-reg  [1:0]  main_q;
-reg  [2:0]  ext_state;
-reg  [5:0]  ext_waitcnt;
-reg  [5:0]  ext_reccount;
-reg         ext_recovered;
-reg         ext_finished;
-reg         ext_lastactive;
-reg  [1:0]  ext_byteStep;
+wire [5:0] com0_w  = {2'd0, com_delay_i[ 3: 0]};
+wire [5:0] com1_w  = {2'd0, com_delay_i[ 7: 4]};
+wire [5:0] com2_w  = {2'd0, com_delay_i[11: 8]};
+wire [5:0] com3_w  = {2'd0, com_delay_i[15:12]};
 
-reg  [3:0]  m_sel;               // write mask of the access
-reg  [1:0]  m_size;              // memorymux reqsize: 0 = 8, 1 = 16, 2 = 32 bit
-reg  [13:0] m_ctrl;              // delay register (taken with the access)
+// bus cycles after the first one
+reg  [1:0] more_r;
+wire [1:0] lo_w = sel_q[0] ? 2'd0 : sel_q[1] ? 2'd1 : sel_q[2] ? 2'd2 : 2'd3;
+wire [1:0] hi_w = sel_q[3] ? 2'd3 : sel_q[2] ? 2'd2 : sel_q[1] ? 2'd1 : 2'd0;
+always @ *
+begin
+    if (rd_q)
+        more_r = (sel_q == 4'hF) ? (wide_w ? 2'd1 : 2'd3) :
+                 (sel_q == 4'h3 || sel_q == 4'hC) ? (wide_w ? 2'd0 : 2'd1) : 2'd0;
+    else
+        more_r = wide_w ? {1'b0, hi_w[1] & ~lo_w[1]} : hi_w - lo_w;
+end
 
-reg  [3:0]  WDelay, RDelay;
-reg         RecP, Hold, Float, PStrobe, width;
-reg  [3:0]  wmask;
+// read: first access, next access
+wire [5:0] first_w = ((use3_w && com3_w > acc_w) ? com3_w : acc_w) + {5'd0, same_q & ~rec_end_q};
+wire [5:0] com03_w = use0_w ? ((use3_w && com3_w > com0_w) ? com3_w : com0_w) : (use3_w ? com3_w : 6'd0);
+wire [6:0] next_w  = {1'b0, acc_w} + {1'b0, com03_w} + (use2_w ? {1'b0, com2_w} : 7'd0) + 7'd2
+                   - {6'd0, use0_w & (com0_w != 6'd0) & ~use2_w};
+wire [6:0] next0_w = next_w + {6'd0, use0_w & (com0_w == 6'd0) & use2_w};
 
-wire [3:0]  com0 = com_delay_i[ 3: 0];
-wire [3:0]  com1 = com_delay_i[ 7: 4];
-wire [3:0]  com2 = com_delay_i[11: 8];
-wire [3:0]  com3 = com_delay_i[15:12];
+// write: one access, gap between two
+wire [5:0] hold_w  = ((use3_w && com3_w >= wr_w) ? com3_w + 6'd1 : wr_w) + (use1_w ? com1_w : 6'd0);
+wire [6:0] gap_w   = (use0_w && com0_w > 6'd1) ? {1'b0, com0_w} - 7'd1 : 7'd0;
+wire [6:0] wnext_w = {1'b0, hold_w} + 7'd1 + gap_w;
+wire [5:0] wrec_w  = use0_w ? com0_w + (use3_w ? {2'd0, dly_q[3:0]} : 6'd0) : 6'd0;
 
-wire [1:0]  sel_size_w = (start_sel_i == 4'hF) ? 2'd2 :
-                         (start_sel_i == 4'h3 || start_sel_i == 4'hC) ? 2'd1 : 2'd0;
+wire [6:0] step_w  = rd_q ? next0_w : wnext_w;
+wire [8:0] steps_w = (more_r[0] ? {2'd0, step_w} : 9'd0) + (more_r[1] ? {1'b0, step_w, 1'b0} : 9'd0);
 
-assign rd_done_o = (ext_state == E_READ) && ext_finished && (main_q == M_RD);
-// The device is read in E_READ_NEXT of the last step (memorymux reads the bus there, after the read
-// delay): a register that changes during the delay (e.g. the CD-ROM interrupt flags) is seen.
-assign rd_go_o   = (ext_state == E_READ_NEXT) && (main_q == M_RD) &&
-                   ((!width && ext_byteStep == 2'd3) || (!width && ext_byteStep == 2'd1 && m_size == 2'd1) ||
-                    (!width && ext_byteStep == 2'd0 && m_size == 2'd0) || (width && (ext_byteStep == 2'd2 || m_size != 2'd2)));
-assign wr_free_o = (main_q == M_WR) && (ext_state == E_IDLE);
-assign idle_o    = (main_q == M_IDLE) && (ext_state == E_IDLE) && (ext_reccount == 6'd0);
+wire free_w     = (time_q == 9'd0);
+wire take_rd_w  = wait_q &  rd_q & free_w & (rec_q == 6'd0);
+wire take_wr_w  = wait_q & ~rd_q & free_w;
 
-reg [5:0] new_wait;
+assign rd_go_o   = reading_q & (time_q == 9'd2);
+assign rd_done_o = reading_q & (time_q == 9'd1);
+assign wr_free_o = take_wr_w;
+assign idle_o    = ~wait_q & free_w & (rec_q == 6'd0);
 
 always @ (posedge clk_i)
 if (rst_i)
 begin
-    main_q         <= M_IDLE;
-    ext_state      <= E_IDLE;
-    ext_waitcnt    <= 6'd0;
-    ext_reccount   <= 6'd0;
-    ext_recovered  <= 1'b0;
-    ext_finished   <= 1'b0;
-    ext_lastactive <= 1'b0;
-    ext_byteStep   <= 2'd0;
-    m_sel          <= 4'd0;
-    m_size         <= 2'd0;
-    m_ctrl         <= 14'd0;
+    wait_q     <= 1'b0;
+    rd_q       <= 1'b0;
+    sel_q      <= 4'd0;
+    dly_q      <= 14'd0;
+    reading_q  <= 1'b0;
+    time_q     <= 9'd0;
+    rec_q      <= 6'd0;
+    rec_next_q <= 6'd0;
+    rec_end_q  <= 1'b0;
+    rec_edge_q <= 1'b0;
+    same_q     <= 1'b0;
 end
 else
 begin
-    //--------------------------------------------------------- memorymux main state
     if (start_i)
     begin
-        main_q <= start_rd_i ? M_RD : M_WR;
-        m_sel  <= start_sel_i;
-        m_size <= sel_size_w;
-        m_ctrl <= memctrl_i;
+        wait_q <= 1'b1;
+        rd_q   <= start_rd_i;
+        sel_q  <= start_sel_i;
+        dly_q  <= memctrl_i;
     end
-    else if (wr_free_o)
-        main_q <= M_IDLE;
-    else if (rd_done_o)
+    else if (take_rd_w || take_wr_w)
+        wait_q <= 1'b0;
+
+    rec_end_q <= (rec_q != 6'd0) | (rec_edge_q & ~reading_q & (time_q == 9'd1));
+    if (rec_q != 6'd0)  rec_q  <= rec_q - 6'd1;
+    if (time_q != 9'd0) time_q <= time_q - 9'd1;
+
+    if (take_rd_w)
     begin
-        main_q         <= M_IDLE;
-        ext_lastactive <= 1'b1;
+        reading_q  <= 1'b1;
+        time_q     <= {3'd0, first_w} + steps_w + 9'd2;
+        rec_next_q <= (use0_w ? com0_w : 6'd0) + (use2_w ? com2_w + 6'd1 : 6'd0);
+    end
+    if (take_wr_w)
+    begin
+        reading_q  <= 1'b0;
+        time_q     <= {3'd0, hold_w} + steps_w + 9'd1 + ((rec_q > 6'd1) ? {3'd0, rec_q} : 9'd0);
+        rec_next_q <= (wrec_w > hold_w) ? wrec_w - hold_w : 6'd0;
+        rec_edge_q <= (wrec_w == hold_w);
     end
 
+    // recovery runs from the read strobe, after a write only what is left of it
+    if (rd_go_o || (!reading_q && time_q == 9'd1))
+        rec_q <= rec_next_q;
+
+    if (rd_done_o)
+        same_q <= 1'b1;
     if (ram_access_i || int_access_i)
-        ext_lastactive <= 1'b0;
-
-    //--------------------------------------------------------- external bus
-    ext_recovered <= 1'b0;
-    if (ext_reccount > 6'd0)
-    begin
-        ext_reccount  <= ext_reccount - 6'd1;
-        ext_recovered <= 1'b1;
-    end
-
-    case (ext_state)
-    E_IDLE:
-    begin
-        ext_finished <= 1'b0;
-        ext_byteStep <= 2'd0;
-        WDelay  <= m_ctrl[3:0];
-        RDelay  <= m_ctrl[7:4];
-        RecP    <= m_ctrl[8];
-        Hold    <= m_ctrl[9];
-        Float   <= m_ctrl[10];
-        PStrobe <= m_ctrl[11];
-        width   <= m_ctrl[12];
-        wmask   <= m_sel;
-
-        if (main_q == M_WR)
-        begin
-            ext_state <= E_WRITE;
-            if (ext_reccount > 6'd1)
-            begin
-                ext_state   <= E_WRITE_PREWAIT;
-                ext_waitcnt <= ext_reccount - 6'd1;
-            end
-            if (!m_ctrl[12] && m_sel[2:0] == 3'b000)      ext_byteStep <= 2'd3;
-            else if (m_sel[1:0] == 2'b00)                  ext_byteStep <= 2'd2;
-            else if (!m_ctrl[12] && !m_sel[0])             ext_byteStep <= 2'd1;
-        end
-        else if (main_q == M_RD && ext_reccount == 6'd0)
-        begin
-            new_wait = 6'd0;
-            if (ext_lastactive && !ext_recovered) new_wait = 6'd1;
-            new_wait = new_wait + {2'd0, m_ctrl[7:4]};
-            if (m_ctrl[11] && com3 > m_ctrl[7:4]) new_wait = new_wait + {2'd0, com3} - {2'd0, m_ctrl[7:4]};
-            ext_waitcnt <= new_wait;
-            ext_state   <= (new_wait > 6'd0) ? E_READ_WAIT : E_READ_NEXT;
-        end
-    end
-
-    // write
-    E_WRITE_PREWAIT:
-        if (ext_waitcnt > 6'd0) ext_waitcnt <= ext_waitcnt - 6'd1;
-        else                    ext_state   <= E_WRITE;
-
-    E_WRITE:
-    begin
-        ext_state <= E_WRITE_WAIT;
-        new_wait = {2'd0, WDelay};
-        if (PStrobe && com3 > WDelay) new_wait = new_wait + {2'd0, com3} - {2'd0, WDelay};
-        if (Hold)                     new_wait = new_wait + {2'd0, com1};
-        ext_waitcnt <= new_wait;
-
-        if (!width && ext_byteStep == 2'd3)                              ext_finished <= 1'b1;
-        else if (!width && ext_byteStep == 2'd1 && wmask[3:2] == 2'b00)  ext_finished <= 1'b1;
-        else if (!width && ext_byteStep == 2'd0 && wmask[3:1] == 3'b000) ext_finished <= 1'b1;
-        else if (width && (ext_byteStep == 2'd2 || !wmask[2]))           ext_finished <= 1'b1;
-
-        if (RecP)
-            ext_reccount <= PStrobe ? ({2'd0, com0} + {2'd0, WDelay}) : {2'd0, com0};
-    end
-
-    E_WRITE_WAIT:
-        if (ext_waitcnt > 6'd0)
-            ext_waitcnt <= ext_waitcnt - 6'd1;
-        else if (ext_finished)
-            ext_state <= E_IDLE;
-        else
-        begin
-            if (RecP && com0 > 4'd1)
-            begin
-                ext_state   <= E_WRITE_PREWAIT;
-                ext_waitcnt <= {2'd0, com0} - 6'd2;
-            end
-            else
-                ext_state <= E_WRITE;
-            ext_byteStep <= ext_byteStep + (width ? 2'd2 : 2'd1);
-        end
-
-    // read
-    E_READ_NEXT:
-    begin
-        ext_state <= E_READ;
-        if (!width && ext_byteStep == 2'd3)                          ext_finished <= 1'b1;
-        else if (!width && ext_byteStep == 2'd1 && m_size == 2'd1)   ext_finished <= 1'b1;
-        else if (!width && ext_byteStep == 2'd0 && m_size == 2'd0)   ext_finished <= 1'b1;
-        else if (width && (ext_byteStep == 2'd2 || m_size != 2'd2))  ext_finished <= 1'b1;
-
-        new_wait = 6'd0;
-        if (RecP)  new_wait = new_wait + {2'd0, com0};
-        if (Float) new_wait = new_wait + {2'd0, com2} + 6'd1;
-        ext_reccount <= new_wait;
-    end
-
-    E_READ:
-        if (ext_finished)
-            ext_state <= E_IDLE;
-        else
-        begin
-            new_wait = {2'd0, RDelay};
-            if (RecP && com0 > 4'd0) new_wait = new_wait + {2'd0, com0} - 6'd1;
-            if (PStrobe)
-            begin
-                if (!RecP)             new_wait = new_wait + {2'd0, com3};
-                else if (com3 > com0)  new_wait = new_wait + {2'd0, com3} - {2'd0, com0};
-            end
-            if (Float)                 new_wait = new_wait + {2'd0, com2};
-            if (RecP && Float)         new_wait = new_wait + 6'd1;
-            ext_waitcnt  <= new_wait;
-            ext_state    <= (new_wait > 6'd0) ? E_READ_WAIT : E_READ_NEXT;
-            ext_byteStep <= ext_byteStep + (width ? 2'd2 : 2'd1);
-        end
-
-    E_READ_WAIT:
-        if (ext_waitcnt > 6'd1) ext_waitcnt <= ext_waitcnt - 6'd1;
-        else                    ext_state   <= E_READ_NEXT;
-
-    default: ext_state <= E_IDLE;
-    endcase
+        same_q <= 1'b0;
 end
 
 endmodule

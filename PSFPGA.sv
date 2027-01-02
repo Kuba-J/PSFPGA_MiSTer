@@ -1,14 +1,14 @@
 //============================================================================
-//  PSX (PS-FPGA based) for MiSTer
+//  PSFPGA for MiSTer, top level
+//  Modified by: Kuba-J, 2026-2027
 //
-//  System      : PS-FPGA (https://github.com/PS-FPGA/ps-fpga)
-//                CPU, timers, IRQ, SIO, pad port, L2 cache       - ultraembedded
-//                GPU, GTE, SPU, MDEC                            - Laxer3a (Romain Piquois)
-//  CD-ROM, video : this project
-//  Based on    : PSX_MiSTer (https://github.com/MiSTer-devel/PSX_MiSTer, Robert Peip):
-//                external bus timing, memory cards, pads, HPS interface
-//  MiSTer port : SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards,
-//                this top level
+//  Based on PSX.sv from PSX_MiSTer
+//  Copyright (C) 2019 Robert Peip
+//  Port to MiSTer, Copyright (C) 2019 Sorgelig
+//
+//  Core: PS-FPGA (https://github.com/PS-FPGA/ps-fpga)
+//    CPU, DMA, timers, IRQ, SIO, pad port, L2 cache - ultraembedded
+//    GPU, GTE, SPU, MDEC                            - Laxer3a (Romain Piquois)
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free
@@ -69,46 +69,55 @@ pll2 pll2
 	.reconfig_from_pll(reconfig_from_pll)
 );
 
-wire [63:0] reconfig_to_pll;
-wire [63:0] reconfig_from_pll;
-wire        cfg_waitrequest;
-reg         cfg_write;
-reg   [5:0] cfg_address;
-reg  [31:0] cfg_data;
+// Video clock: 53.693175 MHz NTSC, 53.203425 MHz PAL.
+// VCO = 8x that from 50 MHz, so M = 8 and the fraction is (f * 8 / 50 - 8) * 2^32.
+localparam [31:0] VID_FRAC_NTSC = 32'd2537930535;
+localparam [31:0] VID_FRAC_PAL  = 32'd2201376898;
+
+wire [63:0] reconfig_to_pll, reconfig_from_pll;
+wire        vcfg_busy;
+reg         vcfg_wr = 0;
+reg   [5:0] vcfg_reg;
+reg  [31:0] vcfg_val;
 
 pll_cfg pll_cfg
 (
 	.mgmt_clk(CLK_50M),
 	.mgmt_reset(0),
-	.mgmt_waitrequest(cfg_waitrequest),
+	.mgmt_waitrequest(vcfg_busy),
 	.mgmt_read(0),
 	.mgmt_readdata(),
-	.mgmt_write(cfg_write),
-	.mgmt_address(cfg_address),
-	.mgmt_writedata(cfg_data),
+	.mgmt_write(vcfg_wr),
+	.mgmt_address(vcfg_reg),
+	.mgmt_writedata(vcfg_val),
 	.reconfig_to_pll(reconfig_to_pll),
 	.reconfig_from_pll(reconfig_from_pll)
 );
 
-// video clock: NTSC / PAL (same values as PSX_MiSTer)
-always @(posedge CLK_50M) begin : cfg_block
-	reg pald = 0, pald2 = 0;
-	reg [3:0] state = 0;
-
-	pald  <= isPal;
-	pald2 <= pald;
-
-	cfg_write <= 0;
-	if(pald2 != pald) state <= 1;
-
-	if(!cfg_waitrequest) begin
-		if(state) state<=state+1'd1;
-		case(state)
-			1: begin cfg_address <= 0; cfg_data <= 0;    cfg_write <= 1; end
-			3: begin cfg_address <= 5; cfg_data <= 1028; cfg_write <= 1; end
-			5: begin cfg_address <= 7; cfg_data <= pald2 ? 2201376898 : 2537930535; cfg_write <= 1; end
-			7: begin cfg_address <= 2; cfg_data <= 0;    cfg_write <= 1; end
-		endcase
+// Four register writes, each followed by a pause, whenever the region changes.
+reg [1:0] pal_50 = 0;
+reg       pal_set = 0;
+reg [2:0] vcfg_step = 0;        // 0 = idle, 1..4 = next write
+reg       vcfg_gap = 0;
+always @(posedge CLK_50M) begin
+	pal_50  <= {pal_50[0], isPal};
+	vcfg_wr <= 0;
+	if (pal_50[1] != pal_set) begin
+		pal_set   <= pal_50[1];
+		vcfg_step <= 3'd1;
+		vcfg_gap  <= 0;
+	end else if (vcfg_step != 0 && !vcfg_busy) begin
+		vcfg_gap <= ~vcfg_gap;
+		if (!vcfg_gap) begin
+			vcfg_wr <= 1;
+			case (vcfg_step)
+				3'd1:    begin vcfg_reg <= 6'd0; vcfg_val <= 32'd0; end        // wait request mode
+				3'd2:    begin vcfg_reg <= 6'd5; vcfg_val <= 32'h00404; end    // output divider 4 + 4
+				3'd3:    begin vcfg_reg <= 6'd7; vcfg_val <= pal_set ? VID_FRAC_PAL : VID_FRAC_NTSC; end
+				default: begin vcfg_reg <= 6'd2; vcfg_val <= 32'd0; end        // start
+			endcase
+		end else
+			vcfg_step <= (vcfg_step == 3'd4) ? 3'd0 : vcfg_step + 1'd1;
 	end
 end
 
@@ -186,7 +195,6 @@ assign FB_STRIDE = 14'd2048;
 assign FB_FORCE_BLANK = 1'b0;
 `endif
 wire         forced_scandoubler;
-reg   [31:0] sd_lba1;
 wire  [31:0] cd_hps_lba;
 wire         cd_hps_req;
 wire   [3:0] sd_ack;
@@ -346,24 +354,18 @@ always @(posedge clk_1x) begin
     if (status[13] & ~mc_osd_q) mc_save <= 2'b11;
 end
 
-// region / BIOS selection (same scheme as PSX_MiSTer)
+// Region: 0 = US, 1 = Japan, 2 = Europe. Auto takes it from the disc licence (1 = JP, 3 = EU).
 wire [1:0] region_out;
+wire [1:0] region_sel = (status[40:39] != 0) ? status[40:39] - 2'd1 :
+                        (region_out == 2'd3) ? 2'd2 :
+                        (region_out == 2'd1) ? 2'd1 : 2'd0;
 reg  [1:0] region;
 reg  [1:0] bios_sel;
 always @(posedge clk_1x) begin
-	case(status[40:39])
-		0: case(region_out)
-				1:       begin region <= 2'b01; isPal <= 0; end   // JP
-				3:       begin region <= 2'b10; isPal <= 1; end   // EU
-				default: begin region <= 2'b00; isPal <= 0; end   // US / unknown
-			endcase
-		1: begin region <= 2'b00; isPal <= 0; end
-		2: begin region <= 2'b01; isPal <= 0; end
-		3: begin region <= 2'b10; isPal <= 1; end
-	endcase
-	if (cdbios)                    bios_sel <= 2'b11;
-	else if (bios_slots[region])   bios_sel <= region;
-	else                           bios_sel <= 2'b00;
+	region   <= region_sel;
+	isPal    <= region_sel[1];
+	// a BIOS in the game folder first, then the one of the region, then the US one
+	bios_sel <= cdbios ? 2'd3 : bios_slots[region] ? region : 2'd0;
 end
 
 //////////////////////////  RESET  //////////////////////////////////////
@@ -402,39 +404,67 @@ wire cpu_enable = bios_loaded & ~bios_download;
 assign CLK_VIDEO = clk_vid;
 assign VGA_DISABLE = 1'b0;
 
-wire hs, vs, hbl, vbl, video_interlace, video_isPal;
-
-wire [2:0] video_hResMode;
-
-wire ce_pix;
-wire [7:0] r,g,b;
-
-wire hack_480p = 1'b0;
-
-typedef struct {
-	logic [7:0] red;
-	logic [7:0] green;
-	logic [7:0] blue;
-	logic       hs;
-	logic       vs;
-	logic       hb;
-	logic       vb;
-	logic       interlace;
-} vid_info;
-
-vid_info video_aspect;
-vid_info video_gamma;
+wire       hs, vs, hbl, vbl, video_interlace, video_isPal;
+wire [2:0] video_hResMode;         // 640, 512, 368, 320, 256
+wire       ce_pix;
+wire [7:0] r, g, b;
 
 assign CE_PIXEL = ce_pix;
-assign VGA_R    = video_gamma.red;
-assign VGA_G    = video_gamma.green;
-assign VGA_B    = video_gamma.blue;
-assign VGA_VS   = video_gamma.vs;
-assign VGA_HS   = video_gamma.hs;
-assign VGA_DE   = ~(video_gamma.vb | video_gamma.hb);
-assign VGA_F1   =  video_aspect.interlace;
-assign VGA_SL = 0;
-logic [11:0] aspect_x, aspect_y;
+assign VGA_SL   = 0;
+
+// Window of 1.1 x the nominal width, at a fixed place after hsync, so the picture keeps its
+// size and position when a game moves the display area.
+reg [9:0] win_first, win_last;
+always @(*) case (video_hResMode)
+	3'd0:    begin win_first = 10'd63; win_last = 10'd63 + 10'd704; end
+	3'd1:    begin win_first = 10'd50; win_last = 10'd50 + 10'd563; end
+	3'd2:    begin win_first = 10'd36; win_last = 10'd36 + 10'd405; end
+	3'd3:    begin win_first = 10'd31; win_last = 10'd31 + 10'd352; end
+	3'd4:    begin win_first = 10'd24; win_last = 10'd24 + 10'd281; end
+	default: begin win_first = 10'd0;  win_last = 10'd0; end
+endcase
+
+// A longer vertical blank than this is shown as black lines, the scaler needs a stable picture.
+wire [7:0] vb_limit  = video_isPal ? 8'd161 : 8'd135;
+wire [8:0] lines_max = video_isPal ? 9'd287 : 9'd255;
+
+reg [11:0] px = 0;                 // pixels since hsync
+reg  [8:0] ln_cnt = 0;             // visible lines so far
+reg  [8:0] ln_frame = 9'd240;      // visible lines of the last frame
+reg  [7:0] vb_cnt = 0;             // blanked lines so far
+reg        win_hs, win_vs, win_hb, win_vb, win_field, vbl_q;
+reg [23:0] win_rgb;
+wire       line_end = win_hs & ~hs;
+
+always @(posedge CLK_VIDEO) if (ce_pix) begin
+	win_hs    <= hs;
+	win_vs    <= vs;
+	win_field <= video_interlace;
+	win_rgb   <= (hbl | vbl) ? 24'd0 : {r, g, b};
+	vbl_q     <= vbl;
+	win_vb    <= vbl && (vb_cnt <= vb_limit);
+
+	px <= line_end ? 12'd0 : px + 1'd1;
+	if (px == win_last)       win_hb <= 1;
+	else if (px == win_first) win_hb <= 0;
+
+	if (line_end && vbl)     begin if (!(&vb_cnt)) vb_cnt <= vb_cnt + 1'd1; end
+	else if (vbl && ~vbl_q)  vb_cnt <= 0;
+
+	if (vs & ~win_vs) begin
+		ln_cnt   <= 0;
+		ln_frame <= (ln_cnt < 9'd128) ? 9'd128 : (ln_cnt > lines_max) ? lines_max : ln_cnt;
+	end else if (line_end && !vbl && !(&ln_cnt))
+		ln_cnt <= ln_cnt + 1'd1;
+end
+
+// The window is 4:3 with 243.5 lines on NTSC and 288.3 on PAL. Fewer lines give a wider picture:
+// ratio = (4/3 * 243.5) / lines, both sides times 8.
+reg [11:0] aspect_x, aspect_y;
+always @(posedge CLK_VIDEO) begin
+	aspect_x <= video_isPal ? 12'd3075 : 12'd2597;
+	aspect_y <= {ln_frame, 3'd0};
+end
 
 wire [1:0] ar = status[33:32];
 video_freak video_freak
@@ -443,128 +473,20 @@ video_freak video_freak
 	.VGA_DE_IN(VGA_DE),
 	.VGA_DE(),
 
-	.ARX((!ar) ? ((status[54:53] == 1) ? 3 : (status[54:53] == 2) ? 5 : (status[54:53] == 3) ? 16 : aspect_x) : (ar - 1'd1)),
-	.ARY((!ar) ? ((status[54:53] == 1) ? 2 : (status[54:53] == 2) ? 3 : (status[54:53] == 3) ?  9 : aspect_y) : 12'd0),
+	.ARX((ar == 0) ? aspect_x : 12'(ar - 1'd1)),
+	.ARY((ar == 0) ? aspect_y : 12'd0),
 	.CROP_SIZE(0),
 	.CROP_OFF(0),
 	.SCALE(status[35:34])
 );
 
-// Res  Div Padding
-// 256  10  +25
-// 320  8   +32
-// 368  7   +37
-// 512  5   +51
-// 640  4   +64
-
-localparam reg [23:0] aspect_ratio_lut_ntsc[128] = '{
-    24'h37015B, 24'h2B4113, 24'h1A10A7, 24'hEB45EF, 24'hA00411, 24'hF8365B, 24'hA31435, 24'h6A42C3,
-    24'h85D381, 24'hF8F691, 24'h581257, 24'h1860A7, 24'hFD56D4, 24'h6EF303, 24'h497202, 24'hDA1601,
-    24'hF8D6E6, 24'h8513B7, 24'hB014F3, 24'h3C51B5, 24'h3971A3, 24'hC02583, 24'hD09606, 24'h4E1245,
-    24'hFEF776, 24'hC555D0, 24'hBD559D, 24'hE686E1, 24'hF7C771, 24'hC4F5F4, 24'h655315, 24'hB5158B,
-    24'h2C015B, 24'h1750B9, 24'hC74637, 24'hF857CB, 24'h89B459, 24'h800411, 24'hC87668, 24'hA21536,
-    24'hFB3820, 24'h443238, 24'hE17761, 24'hFD3856, 24'h207113, 24'h204113, 24'h3941EB, 24'hE6F7C8,
-    24'h28015B, 24'hD55745, 24'hD21733, 24'hE9F810, 24'hC0A6AD, 24'h99955A, 24'hA0359D, 24'h7FF482,
-    24'hD5B792, 24'hE5C82F, 24'hF558C9, 24'h35D1F0, 24'h6EF404, 24'h93155A, 24'h5BF35D, 24'h9F75DD,
-    24'h6E0411, 24'h2DF1B5, 24'h44D292, 24'h1160A7, 24'hB4F6D4, 24'hD49810, 24'hD057F1, 24'h91B595,
-    24'hB006C7, 24'hF959A6, 24'hE338D6, 24'hC1378D, 24'hC557C0, 24'hF579B0, 24'h7E1500, 24'hABD6D9,
-    24'hFE3A2E, 24'hD3D886, 24'h54736A, 24'hFF3A5E, 24'hE19935, 24'hF42A03, 24'h356233, 24'hFEBA8B,
-    24'h957637, 24'hEFAA03, 24'h43F2DA, 24'hA6F70A, 24'h20015B, 24'h24D191, 24'h72E4E9, 24'hC1E853,
-    24'hDC097D, 24'hD09909, 24'hFE8B13, 24'hD5E959, 24'hFEFB31, 24'h2B81EB, 24'h8A5620, 24'h2B91F0,
-    24'h2AF1EB, 24'hD3F982, 24'hED9AB4, 24'h163101, 24'h724531, 24'hDCBA12, 24'hC50907, 24'hFB7B92,
-    24'h580411, 24'hFDDBC7, 24'hAA77F1, 24'hD259D7, 24'h2ED233, 24'h2431B5, 24'hC1992B, 24'h20F191,
-    24'h7665A7, 24'h42D334, 24'hD09A0A, 24'hF17BAB, 24'hFFFC6B, 24'h6B653B, 24'h5153FA, 24'hFD9C73
-};
-
-localparam reg [23:0] aspect_ratio_lut_pal[160] = '{
-    24'hE8F4D9, 24'h41015D, 24'h40815D, 24'h8EB30A, 24'hF8D557, 24'h1C009B, 24'h1CB0A0, 24'h473190,
-    24'h711280, 24'hCEF49C, 24'hD734D4, 24'hCAC495, 24'h4791A1, 24'hF695A7, 24'hC7549A, 24'hC31489,
-    24'hAEB417, 24'hB8C45B, 24'hA2C3DD, 24'hBCF484, 24'hD2E513, 24'hC2A4B7, 24'hEFF5DA, 24'h85D349,
-    24'h18809B, 24'h0C9050, 24'hF59626, 24'hE595C9, 24'h35C15D, 24'hF81655, 24'h0EC061, 24'hEA160D,
-    24'h68D2BA, 24'hD735A2, 24'h4731E0, 24'hE9A631, 24'hDC35DF, 24'h6D12ED, 24'h96D412, 24'hB87502,
-    24'hCFF5AE, 24'h73732C, 24'hF1D6AF, 24'h7CA377, 24'h30C15D, 24'hA7A4B7, 24'h5C629D, 24'h3941A1,
-    24'h4A221F, 24'hF5B712, 24'hD5F631, 24'h8ED428, 24'h8BC417, 24'hE236A8, 24'hA854FB, 24'hEAE6FD,
-    24'hD73670, 24'hD5666B, 24'hFD97AB, 24'hA8751F, 24'hCDA649, 24'hCE1655, 24'h5C92DC, 24'h3BC1DB,
-    24'hAEB574, 24'hB5A5B3, 24'hFE8807, 24'h2B015D, 24'h13009B, 24'hB6F5DC, 24'hA5E557, 24'hC7D677,
-    24'hD1A6D1, 24'h099050, 24'hEF37DB, 24'hB8C619, 24'h25B140, 24'h4FD2A9, 24'hE1978E, 24'hD7373E,
-    24'h28515D, 24'hE437C1, 24'hD35737, 24'hF4D866, 24'hF97899, 24'h42724D, 24'h5572F9, 24'h27015D,
-    24'hCF0745, 24'h6D83DD, 24'hFFB910, 24'hE35818, 24'hEB2869, 24'hB1565F, 24'hF3F8CE, 24'hE05822,
-    24'h10A09B, 24'hEFF8C7, 24'h9E35D0, 24'h87B502, 24'hBAF6EE, 24'hD7D809, 24'hD7380C, 24'hF59939,
-    24'h2E31BE, 24'hE0B883, 24'h6B8417, 24'h93F5A7, 24'h09E061, 24'hE3B8C6, 24'hBCE74F, 24'h2FC1DB,
-    24'h22F15D, 24'h818513, 24'h5ED3BB, 24'hFF3A15, 24'h5AB399, 24'hB52737, 24'hF0199A, 24'hEE5992,
-    24'hBDB7A6, 24'hC74811, 24'h3FD298, 24'h77F4E5, 24'h4552D7, 24'h1390CE, 24'hE4D973, 24'h25B190,
-    24'h91960F, 24'hBBD7D9, 24'h20815D, 24'h788513, 24'h20415D, 24'h9BF69E, 24'h8EB614, 24'h8435A7,
-    24'hF8DAAE, 24'h9B26AF, 24'h0E009B, 24'h8EA631, 24'h1CB140, 24'h1B112F, 24'hD05925, 24'hD1F940,
-    24'h89060F, 24'hD7098B, 24'h88060F, 24'h4172ED, 24'hD739A8, 24'hDBE9E7, 24'h656495, 24'hFF8B97,
-    24'hD1A98B, 24'hA6D79F, 24'hB4E84B, 24'hEC7AE1, 24'hFF1BC7, 24'h5C944A, 24'hC31912, 24'hEE8B21
-};
-
-logic [11:0] h_pos, v_pos, vb_pos, v_total;
-logic [11:0] hb_start_lut[8];
-logic [11:0] hb_end_lut[8];
-logic [11:0] hb_start, hb_end;
-
-// FIXME: this should be adjusted if hsync changes size to maintain center
-assign hb_start_lut = '{12'd63,  12'd50,  12'd36,  12'd31,  12'd24,  12'd0, 12'd0, 12'd0};
-assign hb_end_lut =   '{12'd767, 12'd613, 12'd441, 12'd383, 12'd305, 12'd0, 12'd0, 12'd0};
-
-always_comb begin
-	hb_start = hb_start_lut[video_hResMode];
-	hb_end = hb_end_lut[video_hResMode];
-end
-
-always_ff @(posedge CLK_VIDEO) if (CE_PIXEL) begin
-	logic old_vb;
-	old_vb <= vbl;
-	video_aspect.hs <= hs;
-	video_aspect.vs <= vs;
-	video_aspect.vb <= vbl;
-	video_aspect.interlace <= video_interlace;
-	video_aspect.red <= (vbl || hbl) ? 8'd0 : r;
-	video_aspect.green <= (vbl || hbl) ? 8'd0 : g;
-	video_aspect.blue <= (vbl || hbl) ? 8'd0 : b;
-	{aspect_x, aspect_y} <= video_isPal ? aspect_ratio_lut_pal[v_total] : aspect_ratio_lut_ntsc[v_total];
-
-
-	h_pos <= h_pos + 1'd1;
-	if (~old_vb && vbl)
-		vb_pos <= 0;
-
-	if (video_aspect.hs && ~hs) begin
-		h_pos <= 0;
-		if (~vbl)
-			v_pos <= v_pos + 1'd1;
-		else
-			vb_pos <= vb_pos + 1'd1;
-	end
-
-	if (~video_aspect.vs && vs) begin
-		v_pos <= 0;
-
-		if (v_pos < 128)
-			v_total <= 6'd0;
-		else if (video_isPal && v_pos > 287)
-			v_total <= 8'd159;
-		else if (~video_isPal && v_pos > 255)
-			v_total <= 7'd127;
-		else
-			v_total <= v_pos - 8'd128;
-	end
-
-	if (vb_pos > (video_isPal ? 161 : 135))
-		video_aspect.vb <= 0;
-
-	if (h_pos == hb_start)
-		video_aspect.hb <= 0;
-	if (h_pos == hb_end)
-		video_aspect.hb <= 1;
-	if (hack_480p || (status[54:53] > 0))   // Fixed HBlank: fixed On (OSD option removed)
-		video_aspect.hb <= hbl;
-
-end
+wire gam_hb, gam_vb;
+assign VGA_DE = ~(gam_hb | gam_vb);
+assign VGA_F1 = win_field;
 
 assign gamma_bus[21] = 1;
-gamma_corr gamma(
+gamma_corr gamma
+(
 	.clk_sys(gamma_bus[20]),
 	.clk_vid(CLK_VIDEO),
 	.ce_pix(CE_PIXEL),
@@ -574,22 +496,18 @@ gamma_corr gamma(
 	.gamma_wr_addr(gamma_bus[17:8]),
 	.gamma_value(gamma_bus[7:0]),
 
-	.HSync(video_aspect.hs),
-	.VSync(video_aspect.vs),
-	.HBlank(video_aspect.hb),
-	.VBlank(video_aspect.vb),
-	.RGB_in({video_aspect.red,video_aspect.green,video_aspect.blue}),
+	.HSync(win_hs),
+	.VSync(win_vs),
+	.HBlank(win_hb),
+	.VBlank(win_vb),
+	.RGB_in(win_rgb),
 
-	.HSync_out(video_gamma.hs),
-	.VSync_out(video_gamma.vs),
-	.HBlank_out(video_gamma.hb),
-	.VBlank_out(video_gamma.vb),
-	.RGB_out({video_gamma.red,video_gamma.green,video_gamma.blue})
+	.HSync_out(VGA_HS),
+	.VSync_out(VGA_VS),
+	.HBlank_out(gam_hb),
+	.VBlank_out(gam_vb),
+	.RGB_out({VGA_R, VGA_G, VGA_B})
 );
-
-
-
-
 
 //////////////////////////  CORE  ///////////////////////////////////////
 

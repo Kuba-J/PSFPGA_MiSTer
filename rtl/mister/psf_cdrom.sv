@@ -81,12 +81,38 @@ module psf_cdrom (
    logic        bus_rd, bus_wr;
    logic  [7:0] bus_dout = '0;
 
-   psf_bus_seq #(.DW(8)) ibus (
-      .clk(clk1x), .reset(reset),
-      .cfg_addr(cfg_addr_i), .cfg_data_wr(cfg_data_wr_i), .cfg_stb(cfg_stb_i), .cfg_we(cfg_we_i), .cfg_sel(cfg_sel_i),
-      .cfg_data_rd(cfg_data_rd_o), .cfg_ack(cfg_ack_o), .cfg_stall(cfg_stall_o),
-      .bus_addr(bus_addr), .bus_dataWrite(bus_din), .bus_read(bus_rd), .bus_write(bus_wr), .bus_dataRead(bus_dout)
-   );
+   // one register per clock, the request is held until all bytes are done
+   logic  [3:0] io_todo = '0;
+   logic        io_on   = 1'b0;
+   logic        io_get  = 1'b0;
+   logic  [1:0] io_lane, io_lane_q = '0;
+   logic        io_end;
+
+   assign io_lane     = io_todo[0] ? 2'd0 : io_todo[1] ? 2'd1 : io_todo[2] ? 2'd2 : 2'd3;
+   assign io_end      = io_on && io_todo == '0 && !io_get;
+   assign bus_addr    = {cfg_addr_i[12:2], io_lane};
+   assign bus_din     = cfg_data_wr_i[{io_lane, 3'b000} +: 8];
+   assign bus_rd      = (io_todo != '0) && !cfg_we_i;
+   assign bus_wr      = (io_todo != '0) &&  cfg_we_i;
+   assign cfg_stall_o = cfg_stb_i && !io_end;
+
+   always_ff @(posedge clk1x) begin
+      cfg_ack_o <= io_end && cfg_stb_i;
+      io_get    <= bus_rd;
+      io_lane_q <= io_lane;
+      if (!io_on) begin
+         io_on   <= cfg_stb_i;
+         io_todo <= cfg_stb_i ? cfg_sel_i : 4'd0;
+         if (cfg_stb_i) cfg_data_rd_o <= '0;
+      end else begin
+         io_todo[io_lane] <= 1'b0;
+         if (io_end) io_on <= 1'b0;
+      end
+      if (io_get) cfg_data_rd_o[{io_lane_q, 3'b000} +: 8] <= bus_dout;
+      if (reset) begin
+         io_on <= 1'b0; io_todo <= '0; io_get <= 1'b0; cfg_ack_o <= 1'b0;
+      end
+   end
    assign cfg_err_o = 1'b0;
 
    logic  [1:0] index    = '0;

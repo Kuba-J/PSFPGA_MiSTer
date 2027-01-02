@@ -121,7 +121,6 @@ set_global_assignment -name VERILOG_FILE rtl/psfpga/top/ram_split.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/resync.v
 
 # --- MiSTer port
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/psf_bus_seq.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/psf_cdrom.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/psf_video.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/ddr_arb.sv

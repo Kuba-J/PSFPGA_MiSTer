@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------------------------
 // axi32_sdram : PS1 main RAM (2MB) in the second SDRAM module (MiSTer dual SDRAM), accessed
-//               directly word by word like PSX_MiSTer does, without the L2 cache.
+//               directly word by word, without the L2 cache.
 //
 // AXI4 slave, 32 bit, INCR bursts up to 16 beats (CPU data: single words, CPU instruction cache:
 // 8 word lines, DMA: up to 8 word bursts, always inside one 1KB SDRAM row). One transaction at a
@@ -22,7 +22,7 @@
 //            before ACTIVE + 5 clocks (tRAS 42 ns) and WRITE + 2 (tWR); next ACTIVE 3 clocks later
 //            (tRP). Rows are closed at least every refresh interval (tRAS max).
 //   * refresh: 8192 per 64 ms, between transactions; an owed refresh has priority over the
-//            next request (PSX_MiSTer sdram.sv), so the refresh rate holds under continuous traffic.
+//            next request, so the refresh rate holds under continuous traffic.
 //   * clocks: AXI side clk1x, SDRAM side clk3x (same PLL). Request = toggle per slot, used by clk3x
 //            on the 2nd clk3x edge after the clk1x edge (phase detector as sdram_spu.sv, PSFPGA.sdc
 //            clk1x->clk3x multicycle 2) or later through 2 flops. Read words are written to rbuf

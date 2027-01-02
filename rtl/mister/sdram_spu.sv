@@ -19,8 +19,7 @@
 //  * Address map (16 bit words): column = adr[8:0], bank = adr[10:9], row = adr[17:11].
 //    Works with every MiSTer SDRAM module (32/64/128 MB): only the first 512 KB are used.
 //  * Pin handling (inverted SDRAM clock through DDIO, DQM on A[12:11], registered pins and
-//    data sampled 3 clocks after the READ command) follows MiSTer's sdram.sv (Sorgelig) as used
-//    in PSX_MiSTer at the same clock.
+//    data sampled 3 clocks after the READ command) follows MiSTer's sdram.sv (Sorgelig).
 // ---------------------------------------------------------------------------------------------
 module sdram_spu
 (
