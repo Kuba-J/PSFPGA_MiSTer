@@ -195,6 +195,7 @@ dma u_core
     ,.wr_addr_o(wf_adr_w)
     ,.wr_data_o(wf_data_w)
     ,.wr_pop_i(wf_read_w)
+    ,.wr_idle_i(wr_idle_w)
     ,.wr_busy_o(st_write_pipe_busy_w)
     ,.wr_near_empty_o(st_write_near_empty_w)
     ,.mdec_in_dreq_i(mdec_wreq_w)

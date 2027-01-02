@@ -65,6 +65,7 @@ module dma
     ,output [ 22:0]  wr_addr_o
     ,output [ 31:0]  wr_data_o
     ,input           wr_pop_i
+    ,input           wr_idle_i
     ,output          wr_busy_o
     ,output          wr_near_empty_o
 
@@ -120,6 +121,7 @@ localparam STATE_DESC  = 3'd2;
 localparam STATE_RUN   = 3'd3;
 localparam STATE_SLOW  = 3'd4;
 localparam STATE_END   = 3'd5;
+localparam STATE_STORE = 3'd6; // last words still on the way to RAM
 
 // timing in clocks
 localparam ROW_READ    = 5'd4; // next DRAM row
@@ -438,7 +440,12 @@ wire        all_moved_w = (cnt_q == 17'd0) && (ch_q != 3'd4 || !m2p_w || sb_cnt_
 // end of block
 wire last_w  = all_moved_w || (move_w && (cnt_q == 17'd1) && (ch_q != 3'd4));
 wire slow_w  = m2p_w && (slow_q != 13'd0 || extra_w != 5'd0);
-wire end_w   = ((state_q == STATE_RUN) && last_w && !slow_w) ||
+// the bus is free after the block is stored in RAM
+reg  stored_q;
+always @ (posedge clk_i ) stored_q <= wr_idle_i;
+wire store_w = !m2p_w && (mode_w == MODE1_BLOCK) && (act_bcr_w[31:16] != 16'd1);
+wire end_w   = ((state_q == STATE_RUN) && last_w && !slow_w && !store_w) ||
+               ((state_q == STATE_STORE) && stored_q) ||
                ((state_q == STATE_SLOW) && (slow_q <= 13'd1)) ||
                (state_q == STATE_END);
 
@@ -601,9 +608,11 @@ begin
             state_q   <= (hdr_len_w != 8'd0) ? STATE_RUN : STATE_END;
         end
     STATE_RUN:
-        if (last_w) state_q <= slow_w ? STATE_SLOW : STATE_IDLE;
+        if (last_w) state_q <= store_w ? STATE_STORE : slow_w ? STATE_SLOW : STATE_IDLE;
     STATE_SLOW:
         if (slow_q <= 13'd1) state_q <= STATE_IDLE;
+    STATE_STORE:
+        if (stored_q) state_q <= STATE_IDLE;
     STATE_END:
         state_q <= STATE_IDLE;
     default:
