@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
 	top->clk1x = 0; top->clk2x = 0; top->clkvid = 0; top->clk3x = 0;
 	uint64_t u3 = 0;
 	top->reset = 1; top->cpu_enable = 0;
-	top->pal60 = 0; top->reverbOff = 0; top->fixedVBlank = 0; top->hCrop = 0; top->fastCD = 0;
+	top->reverbOff = 0; top->fastCD = 0;
 	top->ld_wr = 0; top->ld_addr = 0; top->ld_data = 0;
 	top->joy1 = joy; top->joy2 = 0; top->pad1_on = 1; top->pad2_on = 1; top->pad1_ds = getenv("PADDS") ? 1 : 0; top->pad2_ds = 0; top->joy1_l = 0x7F80; top->joy1_r = 0; top->joy2_l = 0; top->joy2_r = 0;
 	// memory card 1: HPS slot model with a 128KB image (pattern), loaded at start

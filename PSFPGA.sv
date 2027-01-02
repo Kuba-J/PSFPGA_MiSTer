@@ -5,8 +5,7 @@
 //                CPU, timers, IRQ, SIO, pad port, L2 cache       - ultraembedded
 //                GPU, GTE, SPU, MDEC                            - Laxer3a (Romain Piquois)
 //  Added from PSX_MiSTer (https://github.com/MiSTer-devel/PSX_MiSTer, Robert Peip):
-//                DMA controller, CD-ROM (cd_top), video output (gpu_videoout),
-//                rewritten in Verilog
+//                CD-ROM (cd_top), rewritten in Verilog
 //  MiSTer port : SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards,
 //                this top level
 //
@@ -171,7 +170,7 @@ wire [127:0] status;
 
 // Diagnostic VRAM viewer: the DDR arbiter prefixes the local byte address
 // 0x03000000 with the 0x30000000 core window, giving physical 0x33000000.
-// This is read-only and bypasses the PSX videoout/linebuffer. The game runs
+// This is read-only and bypasses the display output. The game runs
 // normally; the MiSTer scaler reads the live VRAM through its own DDR port.
 `ifdef MISTER_FB
 wire vram_view_24 = (status[95:94] == 2'd2);
@@ -594,8 +593,6 @@ gamma_corr gamma(
 //////////////////////////  CORE  ///////////////////////////////////////
 
 wire [15:0] sound_l, sound_r;
-wire [10:0] DisplayWidth;
-wire  [9:0] DisplayHeight;
 
 psf_core psf_core
 (
@@ -605,11 +602,8 @@ psf_core psf_core
 	.reset(reset),
 	.cpu_enable(cpu_enable),
 
-	.pal60(1'b0),            // PAL 60Hz hack: removed
 	.reverbOff(status[30]),
 	.syncInterlace(status[60]),
-	.fixedVBlank(1'b1),      // Fixed VBlank: fixed On (OSD option removed)
-	.hCrop(1'b1),            // Horizontal crop: fixed On (OSD option removed)
 	.fastCD(status[21]),
 	.bios_sel(bios_sel),
 
@@ -688,8 +682,6 @@ psf_core psf_core
 	.video_b(b),
 	.video_isPal(video_isPal),
 	.video_hResMode(video_hResMode),
-	.video_DisplayWidth(DisplayWidth),
-	.video_DisplayHeight(DisplayHeight),
 
 	.sound_out_left(sound_l),
 	.sound_out_right(sound_r),

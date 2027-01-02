@@ -1,23 +1,22 @@
 //-----------------------------------------------------------------
-// psf_dma_bridge : PSX_MiSTer DMA controller (rtl/psf/psf_dma.vhd = Robert Peip's dma.vhd) in
-//                   place of the PS-FPGA DMA (rtl/psfpga/dma/dma.v). Same ports as dma.v, so
-//                   psf_top only swaps the module.
+// psf_dma_bridge : connects the DMA controller (dma.v, based on PS-FPGA) to the RAM, the devices
+//                   and the CPU of this core.
 //
-//  * registers 1F801080..FF: psf_dma bus port (byte writes are merged with the register value;
+//  * registers 1F801080..FF: dma bus port (byte writes are merged with the register value;
 //    DICR flag bits 24-30 are only written in the byte lane the CPU wrote)
 //  * RAM reads : answered from a read-ahead window with console timing (1..4 words per request),
 //                only when the device has room for the data.
-//  * RAM writes: psf_dma write FIFO (clk3x = clk1x here) -> bounded AXI INCR writes on mem_*.
+//  * RAM writes: dma write FIFO -> bounded AXI INCR writes on mem_*.
 //  * devices   : PS-FPGA / Laxer handshakes (dreq / valid / accept).
 //                memory -> device: small FIFOs in front of MDEC0, GPU and SPU (SPU halfwords packed
 //                to words, low halfword first).
-//                device -> memory: 4 word prefetch per channel; psf_dma waits while it is empty;
+//                device -> memory: 4 word prefetch per channel; dma waits while it is empty;
 //                only as many words are taken from the device as the DMA still needs.
-//                CD: byte port (psf_cdrom byte FIFO read strobe, like PSX_MiSTer's cd_top).
+//                CD: byte port (psf_cdrom byte FIFO read strobe).
 //  * CPU       : held while a DMA is requested or running. Access to a device also waits until
-//                its DMA words are out. psf_dma starts a
-//                transfer when the CPU data bus is quiet (cpu_paused_i) and all RAM writes are done.
-//  * IRQ       : psf_dma DICR.31 level -> irq_module (rising edge).
+//                its DMA words are out. A transfer starts
+//                when the CPU data bus is quiet (cpu_paused_i) and all RAM writes are done.
+//  * IRQ       : DICR.31 level -> irq_module (rising edge).
 // License: GPLv2
 //-----------------------------------------------------------------
 module psf_dma_bridge
@@ -150,7 +149,7 @@ assign pio_m2p_valid_o = 1'b0; assign pio_m2p_data_o = 32'd0; assign pio_p2m_acc
 assign cfg_err_o = 1'b0;
 
 //-----------------------------------------------------------------
-// psf_dma
+// DMA controller
 //-----------------------------------------------------------------
 wire        dma_request_w, dma_on_w, irq_w;
 wire        gpu_dma_waiting_w;
@@ -167,7 +166,7 @@ wire        wf_empty_w;
 wire        wf_read_w;
 
 wire        mdec_wr_en_w, mdec_rd_en_w, gpu_wr_en_w, gpu_rd_en_w, spu_wr_en_w, spu_rd_en_w, cd_rd_en_w;
-wire [31:0] mdec_wr_data_w, gpu_wr_data_w;
+wire [31:0] dev_wr_data_w, mdec_wr_data_w, gpu_wr_data_w;
 wire [15:0] spu_wr_data_w;
 wire [31:0] mdec_rd_data_w, gpu_rd_data_w;
 wire [15:0] spu_rd_data_w;
@@ -178,7 +177,6 @@ wire [ 2:0] st_ch_w;
 wire        st_todev_w, st_working_w;
 wire [16:0] st_wordcount_w;
 wire [ 1:0] st_sync_w;
-wire [ 6:0] st_fifoin_w;
 wire        st_write_pipe_busy_w, st_write_near_empty_w;
 
 reg  [ 6:0] bus_addr_r;
@@ -192,105 +190,78 @@ wire        wr_idle_w;
 wire [31:0] dbg_dicr_w, dbg_chcr1_w;
 wire        dbg_dma1_complete_w;
 
-psf_dma u_core
+dma u_core
 (
-     .clk1x(clk_i)
-    ,.clk3x(clk_i)
-    ,.clk3xIndex(1'b1)
-    ,.ce(1'b1)
-    ,.reset(rst_i)
-    ,.errorCHOP()
-    ,.errorDMACPU()
-    ,.errorDMAFIFO()
-    ,.TURBO(1'b0)
-    ,.TURBO_CACHE(1'b0)
-    ,.ram8mb(1'b0)
-    ,.ignoreCDTiming(1'b0)
-    ,.canDMA(can_dma_w)
-    ,.ram_write_idle(wr_idle_w)
-    ,.cpuPaused(cpu_paused_i)
-    ,.cpuBusReleased(cpu_bus_released_w)
-    ,.dmaRequest(dma_request_w)
-    ,.dmaStallCPU()
-    ,.dmaOn(dma_on_w)
-    ,.irqOut(irq_w)
-    ,.ram_Adr(ram_adr_w)
-    ,.ram_cnt(ram_cnt_w)
-    ,.pf_ch(bus_addr_r[6:4])
-    ,.pf_madr(pf_madr_w)
-    ,.pf_bcr(pf_bcr_w)
-    ,.ram_ena(ram_ena_w)
-    ,.dma_wr(dma_wr_r)
-    ,.dma_reqprocessed(reqprocessed_q)
-    ,.dma_data(dd_q)
-    ,.ram_dmafifo_adr(wf_adr_w)
-    ,.ram_dmafifo_data(wf_data_w)
-    ,.ram_dmafifo_empty(wf_empty_w)
-    ,.ram_dmafifo_read(wf_read_w)
-    ,.dma_cache_Adr()
-    ,.dma_cache_data()
-    ,.dma_cache_write()
-    ,.gpu_dmaRequest(gpu_req_w)
-    ,.gpu_dmaDrawActive(1'b0)
-    ,.gpu_dmaCopy(gpu_dma_copy_i)
-    ,.DMA_GPU_waiting(gpu_dma_waiting_w)
-    ,.DMA_GPU_writeEna(gpu_wr_en_w)
-    ,.DMA_GPU_readEna(gpu_rd_en_w)
-    ,.DMA_GPU_write(gpu_wr_data_w)
-    ,.DMA_GPU_read(gpu_rd_data_w)
-    ,.mdec_dmaWriteRequest(mdec_wreq_w)
-    ,.mdec_dmaReadRequest(mdec_rreq_w)
-    ,.DMA_MDEC_writeEna(mdec_wr_en_w)
-    ,.DMA_MDEC_readEna(mdec_rd_en_w)
-    ,.DMA_MDEC_write(mdec_wr_data_w)
-    ,.DMA_MDEC_read(mdec_rd_data_w)
-    ,.cd_memctrl(mc_cdrom_delay_i[13:0])
-    ,.com0_delay(mc_com_delay_i[3:0])
-    ,.DMA_CD_readEna(cd_rd_en_w)
-    ,.DMA_CD_read(cd3_data_i)
-    ,.spu_timing_on(mc_spu_delay_i[29])
-    ,.spu_timing_value(mc_spu_delay_i[27:24])
-    ,.spu_dmaRequest(spu_req_w)
-    ,.DMA_SPU_writeEna(spu_wr_en_w)
-    ,.DMA_SPU_readEna(spu_rd_en_w)
-    ,.DMA_SPU_write(spu_wr_data_w)
-    ,.DMA_SPU_read(spu_rd_data_w)
-    ,.bus_addr(bus_addr_r)
-    ,.bus_dataWrite(bus_wdata_r)
-    ,.bus_read(bus_read_r)
-    ,.bus_write(bus_write_r)
-    ,.bus_dataRead(bus_rdata_w)
-    ,.loading_savestate(1'b0)
-    ,.SS_reset(1'b0)
-    ,.SS_DataWrite(32'd0)
-    ,.SS_Adr(6'd0)
-    ,.SS_wren(1'b0)
-    ,.SS_rden(1'b0)
-    ,.SS_DataRead()
-    ,.SS_idle()
-    ,.dev_stall_ch1(stall1_w)
-    ,.dev_stall_ch2(stall2_w)
-    ,.dev_stall_ch4(stall4_w)
-    ,.spu_wr_stall(spu_wr_stall_w)
-    ,.st_activeChannel(st_ch_w)
-    ,.st_toDevice(st_todev_w)
-    ,.st_working(st_working_w)
-    ,.st_wordcount(st_wordcount_w)
-    ,.st_syncMode(st_sync_w)
-    ,.st_fifoInLevel(st_fifoin_w)
-    ,.st_write_pipe_busy(st_write_pipe_busy_w)
-    ,.st_write_near_empty(st_write_near_empty_w)
-    ,.dbg_dicr(dbg_dicr_w)
-    ,.dbg_chcr1(dbg_chcr1_w)
-    ,.dbg_dma1_complete(dbg_dma1_complete_w)
+     .clk_i(clk_i)
+    ,.rst_i(rst_i)
+    ,.cfg_addr_i(bus_addr_r)
+    ,.cfg_data_wr_i(bus_wdata_r)
+    ,.cfg_rd_i(bus_read_r)
+    ,.cfg_wr_i(bus_write_r)
+    ,.cfg_data_rd_o(bus_rdata_w)
+    ,.cfg_madr_o(pf_madr_w)
+    ,.cfg_bcr_o(pf_bcr_w)
+    ,.irq_o(irq_w)
+    ,.can_start_i(can_dma_w)
+    ,.cpu_run_i(cpu_bus_released_w)
+    ,.request_o(dma_request_w)
+    ,.active_o(dma_on_w)
+    ,.rd_req_o(ram_ena_w)
+    ,.rd_addr_o(ram_adr_w)
+    ,.rd_len_o(ram_cnt_w)
+    ,.rd_taken_i(reqprocessed_q)
+    ,.rd_valid_i(dma_wr_r)
+    ,.rd_data_i(dd_q)
+    ,.wr_empty_o(wf_empty_w)
+    ,.wr_addr_o(wf_adr_w)
+    ,.wr_data_o(wf_data_w)
+    ,.wr_pop_i(wf_read_w)
+    ,.wr_busy_o(st_write_pipe_busy_w)
+    ,.wr_near_empty_o(st_write_near_empty_w)
+    ,.mdec_in_dreq_i(mdec_wreq_w)
+    ,.mdec_out_dreq_i(mdec_rreq_w)
+    ,.gpu_dreq_i(gpu_req_w)
+    ,.gpu_copy_i(gpu_dma_copy_i)
+    ,.spu_dreq_i(spu_req_w)
+    ,.mdec_wr_o(mdec_wr_en_w)
+    ,.gpu_wr_o(gpu_wr_en_w)
+    ,.dev_data_o(dev_wr_data_w)
+    ,.spu_wr_o(spu_wr_en_w)
+    ,.spu_data_o(spu_wr_data_w)
+    ,.spu_full_i(spu_wr_stall_w)
+    ,.mdec_rd_o(mdec_rd_en_w)
+    ,.mdec_data_i(mdec_rd_data_w)
+    ,.mdec_empty_i(stall1_w)
+    ,.gpu_rd_o(gpu_rd_en_w)
+    ,.gpu_data_i(gpu_rd_data_w)
+    ,.gpu_empty_i(stall2_w)
+    ,.spu_rd_o(spu_rd_en_w)
+    ,.spu_data_i(spu_rd_data_w)
+    ,.spu_empty_i(stall4_w)
+    ,.cd_rd_o(cd_rd_en_w)
+    ,.cd_data_i(cd3_data_i)
+    ,.mc_spu_delay_i(mc_spu_delay_i)
+    ,.mc_cdrom_delay_i(mc_cdrom_delay_i)
+    ,.mc_com_delay_i(mc_com_delay_i)
+    ,.gpu_wait_o(gpu_dma_waiting_w)
+    ,.ch_o(st_ch_w)
+    ,.dir_m2p_o(st_todev_w)
+    ,.working_o(st_working_w)
+    ,.words_o(st_wordcount_w)
+    ,.sync_mode_o(st_sync_w)
+    ,.dbg_dicr_o(dbg_dicr_w)
+    ,.dbg_chcr1_o(dbg_chcr1_w)
+    ,.dbg_done1_o(dbg_dma1_complete_w)
 );
+assign mdec_wr_data_w = dev_wr_data_w;
+assign gpu_wr_data_w  = dev_wr_data_w;
 
 assign cd3_rd_o = cd_rd_en_w;
 assign irq_o    = irq_w;
 
 //-----------------------------------------------------------------
 // Register bus. iomux wants the ack exactly one clock after the access is taken (like dma.v), so
-// bus_read / bus_write go to psf_dma in the same clock and psf_dma's registered bus_dataRead is
+// bus_read / bus_write go to dma in the same clock and its registered read data is
 // valid with the ack.
 // Byte / halfword writes: the access is stalled, the register is read, the written lanes are merged
 // and the word is written (DICR flag bits 24-30 are only written in the lanes the CPU wrote).
@@ -547,7 +518,7 @@ else begin
     gf_cnt <= gf_cnt + (gf_push ? 7'd1 : 7'd0) - (gf_pop ? 7'd1 : 7'd0);
 end
 assign gpu_m2p_valid_o = (gf_cnt != 0);
-// PSX_MiSTer GPUSTAT.26 qualification, plus GP0 words still in this bridge.
+// GPUSTAT.26: channel 2 waits for its next block, or GP0 words are still in this bridge.
 assign gpu_status_wait_o = (gpu_dma_waiting_w && gpu_req_w) || gpu_m2p_valid_o;
 assign gpu_m2p_data_o  = gf_mem[gf_rp];
 
@@ -585,7 +556,7 @@ wire act4_w = st_working_w && !st_todev_w && (st_ch_w == 3'd4);
 // transfer is paced by DREQ and only real device words are taken.
 wire manual_w = (st_sync_w == 2'd0);
 
-// MDEC1 (empty output FIFO reads FFFFFFFF, as PSX_MiSTer mdec dma_readdata)
+// MDEC1 (empty output FIFO reads FFFFFFFF)
 reg [31:0] p1_mem [0:3]; reg [1:0] p1_wp, p1_rp; reg [2:0] p1_cnt;
 assign mdec_p2m_accept_o = !mdec_reset_i && act1_w && (p1_cnt < 3'd4) && ({14'd0, p1_cnt} < st_wordcount_w);
 wire p1_empty_w = manual_w && !mdec_p2m_valid_i && !mdec_p2m_dreq_i;
@@ -648,7 +619,7 @@ assign gpu_req_w   = gpu_dir_m2p_q ? (gpu_m2p_dreq_i && (gf_cnt == 0)) : (gpu_p2
 assign spu_req_w   = (spu_m2p_dreq_i && (sf_cnt == 0) && !sh_q) || spu_p2m_dreq_i || (p4_cnt != 0);
 
 //-----------------------------------------------------------------
-// RAM reads (memory -> device), same timing as PSX_MiSTer
+// RAM reads (memory -> device)
 //-----------------------------------------------------------------
 // Request at P is taken at S = max(P, previous S + 4), ack at S+2, data from S+4.
 // Data comes from the read-ahead window. If it is late, it goes out as soon as it arrives.
@@ -663,7 +634,7 @@ wire [ 2:0] rc_w   = (rq_n != 2'd0) ? rq_cnt[rq_rp] : ram_cnt_w;
 wire [ 3:0] rn_w   = {1'b0, rc_w} + 4'd1;
 
 reg  [ 2:0] ref_gap_q;          // clocks until the next request can be taken
-reg  [ 4:0] dl_left_q;          // words still to give to psf_dma
+reg  [ 4:0] dl_left_q;          // words still to give to the DMA
 reg         dl_wait_q;          // wait one more clock before the first word
 reg  [22:0] d_addr_q;           // address of the next word to give
 reg         dma_wr_q;
@@ -676,7 +647,6 @@ function automatic logic room_f(input logic [9:0] need);
     begin
         if (st_ch_w == 3'd0) room_f = ({3'd0, mf_cnt} + need + 10'd2) <= 10'd64;
         if (st_ch_w == 3'd2) room_f = ({3'd0, gf_cnt} + need + 10'd2) <= 10'd64;
-        if (st_ch_w == 3'd4) room_f = ({3'd0, st_fifoin_w} + need + 10'd2) <= 10'd60;
     end
 endfunction
 
@@ -880,7 +850,7 @@ begin
     end
     if (ll_go_w && !take_w) d_addr_q <= ll_next_q;
     if (ll_node_q && w_valid_q && ll_w && (ll_end_q > w_lim_q) && !(restart_w || pf_start_w || s_drop_w || ll_go_w)) w_lim_q <= ll_end_q;
-    // psf_dma asks in fours, so it may go past the limit
+    // the DMA asks in fours, so it may go past the limit
     if (take_w && s_hit_w && ((ra_w + {17'd0, rn_w, 2'b00}) > w_lim_q))
         w_lim_q <= ra_w + {17'd0, rn_w, 2'b00};
 end
@@ -897,7 +867,7 @@ end
 // CPU
 //-----------------------------------------------------------------
 assign can_dma_w     = (cpu_paused_i || cpu_pause_now_i) && wr_idle_w && rd_idle_w;   // nothing left from the last transfer
-// The CPU runs again when the transfer is over (PSX_MiSTer: dmaOn falls), it does not wait for the
+// The CPU runs again when the transfer is over, it does not wait for the
 // SDRAM to answer the last RAM writes. Its RAM accesses are held in axi4_wb_tap (ram_wr_busy_o)
 // until those writes are done, so a CPU read after the DMA still sees the DMA data; I/O goes on.
 // CPU is held while the DMA runs
@@ -907,7 +877,7 @@ assign mdec_hold_o   = (mf_cnt != 0);
 assign spu_hold_o    = (sf_cnt != 0) || sh_q;
 assign ram_wr_busy_o = !wr_idle_w;
 // CPU gets its turn between blocks once the bus is free
-assign cpu_bus_released_w = !cpu_inhibit_o && !cpu_paused_i;
+assign cpu_bus_released_w = !cpu_paused_i;
 
 // Simulation-only event trace. No additional stalls or hardware debug logic.
 `ifdef verilator

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------------------------
-// psf_core : PS-FPGA system (ultraembedded CPU/DMA/peripherals + Laxer3a GPU/GTE) completed
-//            with PSX_MiSTer (Robert Peip) SPU, MDEC, CD-ROM and display output, running on
-//            the MiSTer DDR3 memory.
+// psf_core : PS-FPGA system on the MiSTer memories. CPU, DMA and peripherals: ultraembedded and
+//            this project. GPU, GTE, SPU and MDEC: Laxer3a. CD-ROM: PSX_MiSTer (Robert Peip).
+//            Video output: this project.
 //
 // Clocks : clk1x 33.8688 MHz (system), clk2x 67.7376 MHz (DDR3, parts of SPU/MDEC/video),
 //          clkvid (video output, from the PSX_MiSTer video PLL)
@@ -25,11 +25,8 @@ module psf_core
 	input             cpu_enable,     // release CPU (after BIOS was loaded)
 
 	// options
-	input             pal60,
 	input             reverbOff,
-	input             fixedVBlank,
 	input             syncInterlace,
-	input             hCrop,
 	input             fastCD,
 `ifdef PSF_RAM_SDRAM2
 	input             SDRAM2_EN,
@@ -135,8 +132,6 @@ module psf_core
 	output      [7:0] video_b,
 	output            video_isPal,
 	output      [2:0] video_hResMode,
-	output     [10:0] video_DisplayWidth,
-	output      [9:0] video_DisplayHeight,
 
 	// audio (clk1x)
 	output     [15:0] sound_out_left,
@@ -798,15 +793,14 @@ psf_cdrom u_cdrom
 psf_video u_video
 (
 	.clk1x(clk1x), .clk2x(clk2x), .clkvid(clkvid), .reset(system_reset),
-	.pal60(pal60), .hCrop(hCrop), .fixedVBlank(fixedVBlank), .syncInterlace(syncInterlace),
+	.syncInterlace(syncInterlace),
 	.gp1_write(gp1_write), .gp1_data(gp1_data),
 	.timing_hblank(tm_hblank), .timing_vblank(tm_vblank), .timing_field(tm_field), .timing_stat31(tm_stat31), .timing_stat13(tm_stat13), .timing_dotclock(tm_dotclk), .timing_isPal(tm_pal),
 	.c_req(c_req[0]), .c_gnt(c_gnt[0]), .c_addr(c_addr[0*28 +: 28]), .c_burst(c_burst[0*8 +: 8]), .c_rd(c_rd[0]),
 	.c_dout(c_dout), .c_dout_ready(c_ready[0]), .c_busy(c_busy),
 	.video_hsync(video_hsync), .video_vsync(video_vsync), .video_hblank(video_hblank), .video_vblank(video_vblank),
 	.video_ce(video_ce), .video_interlace(video_interlace), .video_r(video_r), .video_g(video_g), .video_b(video_b),
-	.video_isPal(video_isPal), .video_hResMode(video_hResMode),
-	.video_DisplayWidth(video_DisplayWidth), .video_DisplayHeight(video_DisplayHeight)
+	.video_isPal(video_isPal), .video_hResMode(video_hResMode)
 );
 
 

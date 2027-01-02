@@ -28,402 +28,121 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
 // SUCH DAMAGE.
 //-----------------------------------------------------------------
+// Register set of one DMA channel (MADR, BCR, CHCR) and its request.
+// Based on the PS-FPGA dma_channel; the transfer itself runs in dma.v, one channel at a time.
 module dma_channel
-//-----------------------------------------------------------------
-// Params
-//-----------------------------------------------------------------
 #(
-     parameter ENABLE_M2P       = 1
-    ,parameter FORCE_M2P        = 0
+     parameter OTC = 0              // channel 6: only CHCR bits 24, 28, 30 can be written
 )
-//-----------------------------------------------------------------
-// Ports
-//-----------------------------------------------------------------
 (
-    // Inputs
      input           clk_i
     ,input           rst_i
     ,input           cfg_wr_i
     ,input  [  3:0]  cfg_addr_i
-    ,input  [ 31:0]  cfg_data_in_i
+    ,input  [ 31:0]  cfg_data_i
     ,input           dreq_i
-    ,input           desc_accept_i
-    ,input           desc_valid_i
-    ,input  [ 31:0]  desc_data_i
-    ,input           req_accept_i
-    ,input           sts_complete_i
-    ,input  [ 31:0]  sts_length_i
+    ,input           cpu_run_i          // CPU has the bus
 
-    // Outputs
-    ,output [ 31:0]  cfg_data_out_o
-    ,output          enabled_o
-    ,output [ 31:0]  block_size_o
-    ,output          dreq_dir_o
-    ,output          desc_fetch_o
-    ,output [ 31:0]  desc_addr_o
-    ,output          req_valid_o
-    ,output [ 31:0]  req_addr_o
-    ,output          req_dir_m2p_o
-    ,output [ 31:0]  req_length_o
-    ,output          req_mode_decr_o
-    ,output          complete_o
-    ,output          busy_o
+    ,input           begin_i            // transfer starts
+    ,input           madr_wr_i          // new address after a block
+    ,input  [ 23:0]  madr_i
+    ,input           bc_wr_i            // new word count after a chopping window
+    ,input  [ 15:0]  bc_i
+    ,input           ba_dec_i           // one block done
+    ,input           wait_set_i         // leave the bus to the CPU for wait_i clocks
+    ,input  [  7:0]  wait_i
+    ,input           done_i             // whole transfer done
+
+    ,output [ 23:0]  madr_o
+    ,output [ 31:0]  bcr_o
+    ,output [ 31:0]  chcr_o
+    ,output          request_o
 );
 
-
-
-reg       cfg8_addr_decr_q;
-
-reg [1:0] cfg8_sync_mode_q;
 localparam MODE0_IMM   = 2'd0;
-localparam MODE1_BLOCK = 2'd1;
 localparam MODE2_LIST  = 2'd2;
-localparam MODE3_RES   = 2'd3;
 
-localparam STATE_W           = 3;
-localparam STATE_IDLE        = 3'd0;
-localparam STATE_DESC_FETCH  = 3'd1;
-localparam STATE_DESC_WAIT   = 3'd2;
-localparam STATE_ACTIVATE    = 3'd3;
-localparam STATE_EXECUTING   = 3'd4;
-localparam STATE_COMPLETE    = 3'd5;
+reg [23:0] madr_q;
+reg [15:0] bs_q;
+reg [15:0] ba_q;
+reg        dir_m2p_q, decr_q, chop_q;
+reg [ 1:0] sync_mode_q;
+reg [ 2:0] dma_win_q, cpu_win_q;
+reg        busy_q, trigger_q, pause_q, snoop_q;
+reg        running_q;       // mode 0: started, goes on without a new request
+reg [ 7:0] wait_q;
 
-reg [STATE_W-1:0] state_q;
-
-//-----------------------------------------------------------------
-// Descriptor (link entry)
-//-----------------------------------------------------------------
-reg [31:0] desc_data_q;
+wire chcr_wr_w = cfg_wr_i && (cfg_addr_i[3:2] == 2'd2);
 
 always @ (posedge clk_i )
 if (rst_i)
-    desc_data_q <= 32'b0;
-else if (desc_valid_i)
-    desc_data_q <= desc_data_i;
-
-//-----------------------------------------------------------------
-// 1F801080h+N*10h - D#_MADR - DMA base address (Channel 0..6) (R/W)
-//-----------------------------------------------------------------
-reg [31:0] cfg0_madr_q;
-reg [31:0] cfg0_madr_r;
-
-// In SyncMode=0, the hardware doesn't update the MADR registers
-// (it will contain the start address even during and after the transfer)
-// (unless Chopping is enabled, in that case it does update MADR, same does probably
-// also happen when getting interrupted by a higher priority DMA channel).
-// In SyncMode=1 and SyncMode=2, the hardware does update MADR (it will contain the
-// start address of the currently transferred block; at transfer end,
-// it'll hold the end-address in SyncMode=1, or the 00FFFFFFh end-code in SyncMode=2)
-// Note: Address bit0-1 are writeable, but any updated current/end addresses are
-// word-aligned with bit0-1 forced to zero.
-always @ *
 begin
-    cfg0_madr_r = cfg0_madr_q;
-
-    // CPU register write
-    if (cfg_wr_i && cfg_addr_i == 4'h0)
-        cfg0_madr_r = {8'b0, cfg_data_in_i[23:0]};
-    // Desc fetch issued
-    else if (desc_fetch_o && desc_accept_i)
-    begin
-        // Skip past block_info (count | next_addr)
-        if (cfg8_addr_decr_q)
-            cfg0_madr_r = {cfg0_madr_r[31:2],2'b0} - 4;
-        else
-            cfg0_madr_r = {cfg0_madr_r[31:2],2'b0} + 4;
-    end
-    // End of segment transfer
-    // TODO: 'SyncMode=0, the hardware doesn't update the MADR registers unless chopping enabled'
-    else if (sts_complete_i)
-    begin
-        if (cfg8_sync_mode_q == MODE2_LIST)
-        begin
-            cfg0_madr_r = {8'b0, desc_data_q[23:0]};
-        end
-        else
-        begin
-            if (cfg8_addr_decr_q)
-                cfg0_madr_r = {cfg0_madr_r[31:2],2'b0} - sts_length_i;
-            else
-                cfg0_madr_r = {cfg0_madr_r[31:2],2'b0} + sts_length_i;
-        end
-    end
+    madr_q      <= 24'b0;
+    bs_q        <= 16'b0;
+    ba_q        <= 16'b0;
+    dir_m2p_q   <= 1'b0;
+    decr_q      <= (OTC != 0);
+    chop_q      <= 1'b0;
+    sync_mode_q <= 2'b0;
+    dma_win_q   <= 3'b0;
+    cpu_win_q   <= 3'b0;
+    busy_q      <= 1'b0;
+    trigger_q   <= 1'b0;
+    pause_q     <= 1'b0;
+    snoop_q     <= 1'b0;
+    running_q   <= 1'b0;
+    wait_q      <= 8'b0;
 end
-
-always @ (posedge clk_i )
-if (rst_i)
-    cfg0_madr_q <= 32'b0;
 else
-    cfg0_madr_q <= cfg0_madr_r;
-
-//-----------------------------------------------------------------
-// 1F801084h+N*10h - D#_BCR - DMA Block Control (Channel 0..6) (R/W)
-//-----------------------------------------------------------------
-reg [16:0] cfg4_bs_q;
-reg [16:0] cfg4_bs_r;
-
-always @ *
 begin
-    cfg4_bs_r = cfg4_bs_q;
+    if (madr_wr_i) madr_q <= (sync_mode_q == MODE2_LIST) ? madr_i : {madr_i[23:2], 2'b00};
+    if (bc_wr_i)   bs_q   <= bc_i;
+    if (ba_dec_i)  ba_q   <= ba_q - 16'd1;
 
-    // CPU register write
-    // Note: 0=10000h
-    if (cfg_wr_i && cfg_addr_i == 4'h4)
-        cfg4_bs_r = {~(|cfg_data_in_i[15:0]), cfg_data_in_i[15:0]};
-    // Descriptor fetch
-    else if (state_q == STATE_DESC_WAIT && desc_valid_i)
-        cfg4_bs_r = {9'b0, desc_data_i[31:24]};
-end
-
-always @ (posedge clk_i )
-if (rst_i)
-    cfg4_bs_q <= 17'b0;
-else
-    cfg4_bs_q <= cfg4_bs_r;
-
-reg [16:0] cfg4_ba_q;
-reg [16:0] cfg4_ba_r;
-
-always @ *
-begin
-    cfg4_ba_r = cfg4_ba_q;
-
-    // CPU register write
-    // Note: 0=10000h
-    if (cfg_wr_i && cfg_addr_i == 4'h4)
-        cfg4_ba_r = {~(|cfg_data_in_i[31:16]), cfg_data_in_i[31:16]};
-    // Transfer accepted
-    else if (req_valid_o && req_accept_i)
-        cfg4_ba_r = cfg4_ba_r - 17'd1;
-end
-
-always @ (posedge clk_i )
-if (rst_i)
-    cfg4_ba_q <= 17'b0;
-else
-    cfg4_ba_q <= cfg4_ba_r;
-
-//-----------------------------------------------------------------
-// 1F801088h+N*10h - D#_CHCR - DMA Channel Control (Channel 0..6) (R/W)
-//-----------------------------------------------------------------
-reg       cfg8_dir_m2p_q;
-reg       cfg8_chop_mode_q;
-reg [2:0] cfg8_dma_win_q;
-reg [2:0] cfg8_cpu_win_q;
-
-reg       cfg8_unknown0_q; // Pause?  (0=No, 1=Pause?)     (For SyncMode=0 only?)
-reg       cfg8_unknown1_q;
-
-wire      cfg_chrc_wr_w   = cfg_wr_i && (cfg_addr_i == 4'h8);
-
-always @ (posedge clk_i )
-if (rst_i)
-begin
-    cfg8_dir_m2p_q   <= 1'b0;
-    cfg8_addr_decr_q <= 1'b0;
-    cfg8_chop_mode_q <= 1'b0;
-    cfg8_sync_mode_q <= 2'b0;
-    cfg8_dma_win_q   <= 3'b0;
-    cfg8_cpu_win_q   <= 3'b0;
-    cfg8_unknown0_q  <= 1'b0;
-    cfg8_unknown1_q  <= 1'b0;
-end
-else if (cfg_chrc_wr_w)
-begin
-    cfg8_dir_m2p_q   <= cfg_data_in_i[0];
-    cfg8_addr_decr_q <= cfg_data_in_i[1];
-    cfg8_chop_mode_q <= cfg_data_in_i[8];
-    cfg8_sync_mode_q <= cfg_data_in_i[10:9];
-    cfg8_dma_win_q   <= cfg_data_in_i[18:16];
-    cfg8_cpu_win_q   <= cfg_data_in_i[22:20];
-    cfg8_unknown0_q  <= cfg_data_in_i[29];
-    cfg8_unknown1_q  <= cfg_data_in_i[30];
-end
-
-wire       cfg_dma_start_w   = cfg_chrc_wr_w && cfg_data_in_i[24];
-wire       cfg_dma_trigger_w = cfg_chrc_wr_w && cfg_data_in_i[28];
-wire [1:0] cfg_sync_mode_w   = cfg_chrc_wr_w ? cfg_data_in_i[10:9] : cfg8_sync_mode_q;
-
-//-----------------------------------------------------------------
-// Issue control
-//-----------------------------------------------------------------
-// TODO: Based on chop_mode, give access rights based on cpu/dma window...
-// TODO: Add in suspected pause control here..
-wire can_issue_w = 1'b1;
-
-//-----------------------------------------------------------------
-// Trigger
-//-----------------------------------------------------------------
-reg trigger_r;
-reg trigger_q;
-
-always @ *
-begin
-    trigger_r = trigger_q;
-
-    // TODO: Check mode?
-    if (state_q == STATE_ACTIVATE && dreq_i)
-        trigger_r = 1'b1;
-
-    // Start transfer, clear trigger
-    if (req_valid_o && req_accept_i)
-        trigger_r = 1'b0;
-
-    // DMA channel not active
-    if (state_q == STATE_IDLE)
-        trigger_r = 1'b0;
-
-    // Manual SW trigger
-    if (cfg_dma_trigger_w)
-        trigger_r = 1'b1;
-
-    // TODO: Take into account chopping, etc..
-end
-
-always @ (posedge clk_i )
-if (rst_i)
-    trigger_q <= 1'b0;
-else
-    trigger_q <= trigger_r;
-
-//-----------------------------------------------------------------
-// State machine
-//-----------------------------------------------------------------
-reg [STATE_W-1:0] next_state_r;
-
-always @ *
-begin
-    next_state_r = state_q;
-
-    case (state_q)
-    STATE_IDLE:
+    if (begin_i)
     begin
-        if (cfg_dma_start_w)
-            next_state_r = (cfg_sync_mode_w == MODE2_LIST) ? STATE_DESC_FETCH : STATE_ACTIVATE;
+        running_q <= 1'b1;
+        if (!pause_q) trigger_q <= 1'b0;
     end
-    STATE_DESC_FETCH:
+    if (done_i)
     begin
-        if (desc_accept_i)
-            next_state_r = STATE_DESC_WAIT;
+        busy_q    <= 1'b0;
+        trigger_q <= 1'b0;
+        running_q <= 1'b0;
     end
-    STATE_DESC_WAIT:
+
+    if (wait_set_i)                       wait_q <= wait_i;
+    else if (cpu_run_i && wait_q != 8'd0) wait_q <= wait_q - 8'd1;
+
+    if (cfg_wr_i && cfg_addr_i[3:2] == 2'd0) madr_q <= cfg_data_i[23:0];
+    if (cfg_wr_i && cfg_addr_i[3:2] == 2'd1) {ba_q, bs_q} <= cfg_data_i;
+    if (chcr_wr_w)
     begin
-        if (desc_valid_i)
-            next_state_r = STATE_ACTIVATE;
-    end
-    STATE_ACTIVATE:
-    begin
-        if (req_valid_o && req_accept_i)
-            next_state_r = STATE_EXECUTING;
-    end
-    STATE_EXECUTING:
-    begin
-        if (sts_complete_i)
-            next_state_r = STATE_COMPLETE;
-    end
-    STATE_COMPLETE:
-    begin
-        // Immediate mode
-        if (cfg8_sync_mode_q == MODE0_IMM)
-            next_state_r = STATE_IDLE;
-        // Block mode
-        else if (cfg8_sync_mode_q == MODE1_BLOCK)
+        busy_q      <= cfg_data_i[24];
+        trigger_q   <= cfg_data_i[28];
+        snoop_q     <= cfg_data_i[30];
+        running_q   <= 1'b0;
+        wait_q      <= 8'd2;        // the CPU goes on for a clock
+        if (OTC == 0)
         begin
-            // End of transfer
-            if (cfg4_ba_q == 17'b0)
-                next_state_r = STATE_IDLE;
-            // TODO: Hack...
-            else if (can_issue_w)
-                next_state_r = STATE_ACTIVATE;
-        end
-        // Linked list mode
-        else if (cfg8_sync_mode_q == MODE2_LIST)
-        begin
-            // End of list
-            if (cfg0_madr_q[23:0] == 24'hffffff || cfg0_madr_q[23:0] == 24'h000000)
-                next_state_r = STATE_IDLE;
-            // Valid addr - more links to come
-            else
-                next_state_r = STATE_DESC_FETCH;
+            dir_m2p_q   <= cfg_data_i[0];
+            decr_q      <= cfg_data_i[1];
+            chop_q      <= cfg_data_i[8];
+            sync_mode_q <= cfg_data_i[10:9];
+            dma_win_q   <= cfg_data_i[18:16];
+            cpu_win_q   <= cfg_data_i[22:20];
+            pause_q     <= cfg_data_i[29];
         end
     end
-    default:
-       ;
-    endcase
-
-    // START bit is not sticky, abort if cleared
-    // NOTE: CPU will be held off during DMA activation so this is less risky
-    if (cfg_chrc_wr_w && !cfg_dma_start_w)
-        next_state_r = STATE_IDLE;
 end
 
-// Update state
-always @ (posedge clk_i )
-if (rst_i)
-    state_q <= STATE_IDLE;
-else
-    state_q <= next_state_r;
+assign madr_o = madr_q;
+assign bcr_o  = {ba_q, bs_q};
+assign chcr_o = {1'b0, snoop_q, pause_q, trigger_q, 3'b0, busy_q, 1'b0, cpu_win_q, 1'b0, dma_win_q,
+                 5'b0, sync_mode_q, chop_q, 6'b0, decr_q, dir_m2p_q};
 
-//-----------------------------------------------------------------
-// Additional info for targets which need it
-//-----------------------------------------------------------------
-assign enabled_o    = state_q != STATE_IDLE;
-assign block_size_o = {15'b0, cfg4_bs_q};
-
-//-----------------------------------------------------------------
-// Descriptor fetch (linked list mode)
-//-----------------------------------------------------------------
-assign desc_fetch_o  = (state_q == STATE_DESC_FETCH);
-assign desc_addr_o   = {8'b0, cfg0_madr_q[23:2], 2'b0};
-
-//-----------------------------------------------------------------
-// Request
-//-----------------------------------------------------------------
-assign req_valid_o     = (state_q == STATE_ACTIVATE) && trigger_q;
-assign req_addr_o      = {8'b0, cfg0_madr_q[23:2], 2'b0};
-assign req_dir_m2p_o   = ENABLE_M2P ? (cfg8_dir_m2p_q | FORCE_M2P) : 1'b0;
-assign req_length_o    = {13'b0, cfg4_bs_q, 2'b0}; // bytes
-assign req_mode_decr_o = cfg8_addr_decr_q;
-
-assign dreq_dir_o      = ENABLE_M2P ? (cfg8_dir_m2p_q | FORCE_M2P) : 1'b0;
-
-//-----------------------------------------------------------------
-// Read mux
-//-----------------------------------------------------------------
-reg [31:0] data_r;
-
-always @ *
-begin
-    data_r = 32'b0;
-
-    case (cfg_addr_i)
-    // Dx_MADR
-    4'h0:
-        data_r = cfg0_madr_q;
-    // Dx_BCR
-    4'h4:
-        data_r = (cfg8_sync_mode_q == MODE2_LIST) ? 32'b0 : {cfg4_ba_q[15:0], cfg4_bs_q[15:0]};
-    // Dx_CHCR
-    4'h8:
-    begin
-        data_r[0]     = cfg8_dir_m2p_q;
-        data_r[1]     = cfg8_addr_decr_q;
-        data_r[8]     = cfg8_chop_mode_q;
-        data_r[18:16] = cfg8_dma_win_q;
-        data_r[22:20] = cfg8_cpu_win_q;
-        data_r[24]    = (state_q != STATE_IDLE);
-        data_r[29]    = cfg8_unknown0_q;
-        data_r[30]    = cfg8_unknown1_q;
-    end
-    default: ;
-    endcase
-end
-
-assign cfg_data_out_o = data_r;
-
-// Completion (for interrupt)
-assign complete_o     = (state_q == STATE_COMPLETE && next_state_r == STATE_IDLE);
-
-assign busy_o         = (state_q != STATE_IDLE);
+// Mode 0 runs on after its start, modes 1 and 2 ask the device again for every block
+wire start_w = dreq_i || trigger_q || (running_q && sync_mode_q == MODE0_IMM);
+assign request_o = busy_q && start_w && (wait_q == 8'd0 || (wait_q == 8'd1 && cpu_run_i)) && !(pause_q && trigger_q && sync_mode_q == MODE0_IMM);
 
 endmodule

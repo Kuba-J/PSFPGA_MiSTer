@@ -14,10 +14,10 @@ architecture while improving hardware accuracy, game compatibility, performance 
 
 | Source | Parts used in this core |
 |---|---|
-| [PS-FPGA](https://github.com/PS-FPGA/ps-fpga) / ultraembedded | CPU, system architecture, caches, timers, interrupts, SIO and controller port |
+| [PS-FPGA](https://github.com/PS-FPGA/ps-fpga) / ultraembedded | CPU, system architecture, caches, DMA controller, timers, interrupts, SIO and controller port |
 | [Laxer3a](https://github.com/Laxer3a) / Laxer3a (Romain Piquois) | GPU, GTE, SPU and MDEC |
-| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip | DMA controller, CD-ROM and video output, rewritten in Verilog |
-| This project | MiSTer integration: SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards, top level |
+| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip | CD-ROM, rewritten in Verilog |
+| This project | MiSTer integration: SDRAM / DDR3 controllers, video output, device adapters, pad emulation, memory cards, top level |
 
 ## Features
 
