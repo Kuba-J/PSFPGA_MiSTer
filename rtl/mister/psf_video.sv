@@ -198,6 +198,8 @@ module psf_video
    logic  [9:0] d, d_next;                            // this line, next line as in GP1(07h)
    logic        vblank     = 1'b1;
    logic        vblank_now;
+   logic        started    = 1'b0;                    // the picture of this frame has started
+   logic        late;
    logic        shown_odd  = 1'b0;                    // field on the screen
    logic        shown_now;
    logic        odd_line   = 1'b0;                    // GPUSTAT.31
@@ -217,8 +219,12 @@ module psf_video
       d      = (v <= 9'd2) ? 10'd0 : 10'(v) - 10'd2;
       d_next = (v <= 9'd1 || v_end) ? 10'd0 : 10'(v) - 10'd1;
 
+      // the start can be moved to a line that has just passed (Ridge Racer Turbo screen adjust):
+      // the picture then starts at once, so no frame loses its vblank
+      late = !started && d > y1 && d < y2;
+
       vblank_now = vblank;
-      if (d == y1)                      vblank_now = 1'b0;
+      if (d == y1 || late)              vblank_now = 1'b0;
       else if (d == y2 || d == 10'd0)   vblank_now = 1'b1;
 
       shown_now = shown_odd;
@@ -229,6 +235,7 @@ module psf_video
       if (rst) begin
          field     <= 1'b0;
          vblank    <= 1'b1;
+         started   <= 1'b0;
          shown_odd <= 1'b0;
          odd_line  <= 1'b0;
          line_ok   <= 1'b0;
@@ -244,11 +251,12 @@ module psf_video
          if (line_start) begin
             if (v == 9'd0) field <= interlace & ~field;
             vblank    <= vblank_now;
+            started   <= ~vblank_now | (started & (d != 10'd0));
             shown_odd <= shown_now;
 
             // 480i: the bit is set one line before the picture and cleared one line before its end
             if (!i480)                                 odd_line <= ~vblank_now & (d[0] ^ v_y0);
-            else if (d + 10'd1 == y1)                  odd_line <= shown_now ^ v_y0;
+            else if (d + 10'd1 == y1 || late)          odd_line <= shown_now ^ v_y0;
             else if (vblank_now || d + 10'd1 == y2)    odd_line <= 1'b0;
 
             window <= pal ? (d >= 10'd19 && d < 10'd307) : (d >= 10'd16 && d < 10'd256);
