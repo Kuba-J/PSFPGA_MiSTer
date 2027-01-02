@@ -1,17 +1,12 @@
-// ---------------------------------------------------------------------------------------------
-// psf_video : PS1 display output
+// PS1 video output for PSFPGA
+// Author: Kuba-J
 //
-//  * display registers (GP1 writes seen on the CPU bus)
-//  * raster counters, sync, GPUSTAT.13/31, hblank/vblank/dot clock for the timers
-//  * line fetch from VRAM in DDR3 (ddr_arb client), two line buffers
-//
-// Written for this project. Timing follows the psx-spx documentation.
+// Raster, sync and line fetch from VRAM, timings from psx-spx.
 // License: GPLv2
-// ---------------------------------------------------------------------------------------------
 
 module psf_video
 #(
-   parameter logic [27:0] VRAM_BASE = 28'h3000000      // 1 MB aligned
+   parameter logic [27:0] VRAM_BASE = 28'h3000000 // 1 MB aligned
 )(
    input  logic        clk1x,
    input  logic        clk2x,
@@ -20,11 +15,11 @@ module psf_video
 
    input  logic        syncInterlace,
 
-   // GP1 writes (clk1x)
+   // GP1, clk1x
    input  logic        gp1_write,
    input  logic [31:0] gp1_data,
 
-   // timing for system (clk1x)
+   // timing, clk1x
    output logic        timing_hblank,
    output logic        timing_vblank,
    output logic        timing_field,
@@ -33,7 +28,7 @@ module psf_video
    output logic        timing_dotclock,
    output logic        timing_isPal,
 
-   // ddr_arb client (clk2x)
+   // DDR3, clk2x
    output logic        c_req   = 1'b0,
    input  logic        c_gnt,
    output logic [27:0] c_addr,
@@ -43,7 +38,7 @@ module psf_video
    input  logic        c_dout_ready,
    input  logic        c_busy,
 
-   // video out (clkvid)
+   // video, clkvid
    output logic        video_hsync     = 1'b0,
    output logic        video_vsync     = 1'b0,
    output logic        video_hblank    = 1'b1,
@@ -57,14 +52,14 @@ module psf_video
    output logic  [2:0] video_hResMode
 );
 
-   // ------------------------------------------------------------------ display registers (clk1x)
-   logic        disp_off = 1'b1;       // GP1(03h)
-   logic  [9:0] vram_x   = '0;         // GP1(05h)
+   // GP1 registers
+   logic        disp_off = 1'b1; // GP1(03h)
+   logic  [9:0] vram_x   = '0; // GP1(05h)
    logic  [8:0] vram_y   = '0;
    logic [23:0] range_h  = 24'hC60260; // GP1(06h)
-   logic [19:0] range_v  = 20'h3FC10;  // GP1(07h)
-   logic  [6:0] mode     = '0;         // GP1(08h)
-   logic        cfg_new  = 1'b0;       // toggles after a change
+   logic [19:0] range_v  = 20'h3FC10; // GP1(07h)
+   logic  [6:0] mode     = '0; // GP1(08h)
+   logic        cfg_new  = 1'b0;
 
    always_ff @(posedge clk1x) begin
       if (reset || (gp1_write && gp1_data[29:24] == 6'h00)) begin
@@ -89,7 +84,7 @@ module psf_video
 
    assign timing_isPal = mode[3];
 
-   // ------------------------------------------------------------------ registers in the video clock
+   // clkvid copy
    (* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF; -name SYNCHRONIZER_IDENTIFICATION \"FORCED IF ASYNCHRONOUS\"" *)
    logic [2:0] vs_a = '0, vs_b = '0;
    logic        cfg_old = 1'b0;
@@ -125,7 +120,7 @@ module psf_video
    wire interlace = v_mode[5];
    wire i480      = tall & interlace;
 
-   // video clocks per dot, nominal width
+   // clocks per dot, width
    logic  [3:0] dot_len;
    logic  [9:0] width_max;
    always_comb begin
@@ -138,14 +133,14 @@ module psf_video
       endcase
    end
 
-   // ------------------------------------------------------------------ raster
-   // Line 0 is the first line after the leading edge of vsync. GP1(07h) counts from line 2.
-   localparam logic [11:0] SYNC_LEAD  = 12'd32;       // hsync starts before the line ends
-   localparam logic [11:0] SYNC_LEN   = 12'd252;              // 4.7 us
+   // raster
+   // line 0 = vsync, GP1(07h) counts from line 2
+   localparam logic [11:0] SYNC_LEAD  = 12'd32;
+   localparam logic [11:0] SYNC_LEN   = 12'd252; // 4.7 us
 
    logic [11:0] h        = '0;
    logic [11:0] h_len    = 12'd3413;
-   logic        half_clk = 1'b0;                      // NTSC line is 3412.5 clocks
+   logic        half_clk = 1'b0; // NTSC line = 3412.5
    logic  [8:0] v        = '0;
    logic        field    = 1'b0;
    logic        half_vs  = 1'b0;
@@ -159,7 +154,7 @@ module psf_video
       else                         v_last = pal ? 9'd311 : 9'd261;
    end
    assign h_left = h_len - h;
-   assign half_line = pal ? 12'd1734 : 12'd1738;      // vsync in the middle of a line, from its end
+   assign half_line = pal ? 12'd1734 : 12'd1738;
    assign h_end  = (h_left <= 12'd1);
    assign v_end  = (v >= v_last);
 
@@ -184,7 +179,7 @@ module psf_video
          if (h_left == SYNC_LEAD)           video_hsync <= 1'b1;
          if (h == SYNC_LEN - SYNC_LEAD)     video_hsync <= 1'b0;
 
-         // the field that follows an even one starts half a line early
+         // half line for interlace
          if (v_end && h_left == ((interlace && !field && !v_sync480) ? half_line : SYNC_LEAD)) begin
             video_vsync <= 1'b1;
             half_vs     <= interlace & ~field & ~v_sync480;
@@ -194,19 +189,19 @@ module psf_video
       end
    end
 
-   // ------------------------------------------------------------------ line decoding
-   logic  [9:0] d, d_next;                            // this line, next line as in GP1(07h)
+   // lines
+   logic  [9:0] d, d_next;
    logic        vblank     = 1'b1;
    logic        vblank_now;
-   logic        started    = 1'b0;                    // the picture of this frame has started
+   logic        started    = 1'b0;
    logic        late;
-   logic        shown_odd  = 1'b0;                    // field on the screen
+   logic        shown_odd  = 1'b0;
    logic        shown_now;
-   logic        odd_line   = 1'b0;                    // GPUSTAT.31
+   logic        odd_line   = 1'b0; // GPUSTAT.31
    logic        i480_q     = 1'b0;
-   logic        line_ok    = 1'b0;                    // this line has a picture
+   logic        line_ok    = 1'b0;
    logic        next_ok    = 1'b0;
-   logic        window     = 1'b0;                    // line inside the visible part of the frame
+   logic        window     = 1'b0;
    logic  [9:0] width      = 10'd256;
 
    logic        rq_toggle  = 1'b0;
@@ -219,8 +214,7 @@ module psf_video
       d      = (v <= 9'd2) ? 10'd0 : 10'(v) - 10'd2;
       d_next = (v <= 9'd1 || v_end) ? 10'd0 : 10'(v) - 10'd1;
 
-      // the start can be moved to a line that has just passed (Ridge Racer Turbo screen adjust):
-      // the picture then starts at once, so no frame loses its vblank
+      // start moved to a line that already passed (Ridge Racer Turbo)
       late = !started && d > y1 && d < y2;
 
       vblank_now = vblank;
@@ -243,7 +237,7 @@ module psf_video
          window    <= 1'b0;
       end else begin
          i480_q <= i480;
-         if (i480 && !i480_q) begin                   // the field continues the last line shown
+         if (i480 && !i480_q) begin
             field     <= odd_line;
             shown_odd <= odd_line;
          end
@@ -254,14 +248,13 @@ module psf_video
             started   <= ~vblank_now | (started & (d != 10'd0));
             shown_odd <= shown_now;
 
-            // 480i: the bit is set one line before the picture and cleared one line before its end
+            // 480i: changes one line earlier
             if (!i480)                                 odd_line <= ~vblank_now & (d[0] ^ v_y0);
             else if (d + 10'd1 == y1 || late)          odd_line <= shown_now ^ v_y0;
             else if (vblank_now || d + 10'd1 == y2)    odd_line <= 1'b0;
 
             window <= pal ? (d >= 10'd19 && d < 10'd307) : (d >= 10'd16 && d < 10'd256);
 
-            // the line requested one line ago is shown now, the next one is requested
             line_ok   <= next_ok;
             show_bank <= rq_bank;
             next_ok   <= 1'b0;
@@ -280,7 +273,7 @@ module psf_video
    assign video_isPal     = pal;
    assign video_interlace = tall & field;
 
-   // ------------------------------------------------------------------ dots
+   // dots
    logic  [3:0] dot     = '0;
    logic        tick;
    logic        draw    = 1'b0;
@@ -293,13 +286,13 @@ module psf_video
 
    assign tick     = (dot >= dot_len - 4'd1);
    assign extra_hblank = v_end & field & interlace & ~pal & ~v_sync480 & (h_left[11:3] == half_line[11:3]);
-   assign draw_end = (h >= x2) && (x[1:0] == 2'd3);   // whole groups of four dots
+   assign draw_end = (h >= x2) && (x[1:0] == 2'd3);
 
    always_ff @(posedge clkvid) begin
       dot      <= (tick || line_start) ? 4'd0 : dot + 4'd1;
       video_ce <= tick;
 
-      // 320 dot PAL lines have 426 dots
+      // PAL 320 has 426 dots per line
       if (tick || (line_start && pal && dot_len == 4'd8)) tmr_dot <= ~tmr_dot;
 
       if (rst) begin
@@ -324,16 +317,16 @@ module psf_video
          end
       end
 
-      // the short NTSC field has one more hblank, both fields count 263
+      // extra hblank in the short NTSC field
       if (!draw || extra_hblank) tmr_hblank <= 1'b1;
       else if (tick)             tmr_hblank <= 1'b0;
    end
 
-   // ------------------------------------------------------------------ line buffers, pixels
+   // line buffer
    (* ramstyle = "M10K, no_rw_check" *) logic [63:0] line_ram [0:511];
    logic [63:0] ram_q;
    logic  [1:0] phase  = '0;
-   logic  [9:0] half, half_rd;                        // halfword in the line
+   logic  [9:0] half, half_rd;
    logic  [1:0] sel    = '0;
    logic [15:0] word, word_lo = '0;
    logic  [7:0] red, green, blue;
@@ -366,7 +359,7 @@ module psf_video
       end
    end
 
-   // ------------------------------------------------------------------ line fetch (clk2x)
+   // VRAM fetch
    (* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF; -name SYNCHRONIZER_IDENTIFICATION \"FORCED IF ASYNCHRONOUS\"" *)
    logic [1:0] rq_sync = '0;
    logic       rq_seen = 1'b0;
@@ -374,7 +367,7 @@ module psf_video
    typedef enum logic [1:0] {IDLE, START, COMMAND, DATA} fetch_t;
    fetch_t      fetch  = IDLE;
    logic  [8:0] row    = '0;
-   logic  [7:0] col    = '0;                          // 64 bit words, wraps inside the VRAM line
+   logic  [7:0] col    = '0;
    logic  [8:0] left   = '0;
    logic  [7:0] beats  = '0;
    logic  [8:0] wr_ptr = '0;
@@ -444,7 +437,7 @@ module psf_video
       end
    end
 
-   // ------------------------------------------------------------------ timing for the system (clk1x)
+   // to clk1x
    (* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF; -name SYNCHRONIZER_IDENTIFICATION \"FORCED IF ASYNCHRONOUS\"" *)
    logic [4:0] sys_a = '0, sys_b = '0;
    logic       dot_q = 1'b0;

@@ -4,8 +4,9 @@
 //  System      : PS-FPGA (https://github.com/PS-FPGA/ps-fpga)
 //                CPU, timers, IRQ, SIO, pad port, L2 cache       - ultraembedded
 //                GPU, GTE, SPU, MDEC                            - Laxer3a (Romain Piquois)
-//  Added from PSX_MiSTer (https://github.com/MiSTer-devel/PSX_MiSTer, Robert Peip):
-//                CD-ROM (cd_top), rewritten in Verilog
+//  CD-ROM, video : this project
+//  Based on    : PSX_MiSTer (https://github.com/MiSTer-devel/PSX_MiSTer, Robert Peip):
+//                external bus timing, memory cards, pads, HPS interface
 //  MiSTer port : SDRAM / DDR3 controllers, device adapters, pad emulation, memory cards,
 //                this top level
 //

@@ -16,8 +16,8 @@ architecture while improving hardware accuracy, game compatibility, performance 
 |---|---|
 | [PS-FPGA](https://github.com/PS-FPGA/ps-fpga) / ultraembedded | CPU, system architecture, caches, DMA controller, timers, interrupts, SIO and controller port |
 | [Laxer3a](https://github.com/Laxer3a) / Laxer3a (Romain Piquois) | GPU, GTE, SPU and MDEC |
-| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip | CD-ROM, rewritten in Verilog |
-| This project | MiSTer integration: SDRAM / DDR3 controllers, video output, device adapters, pad emulation, memory cards, top level |
+| [PSX_MiSTer](https://github.com/MiSTer-devel/PSX_MiSTer) / Robert Peip | Reference for the external bus timing, memory cards and pads; HPS interface |
+| This project | MiSTer integration: SDRAM / DDR3 controllers, CD-ROM, video output, device adapters, pad emulation, memory cards, top level |
 
 ## Features
 

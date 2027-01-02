@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------------------------
 // psf_core : PS-FPGA system on the MiSTer memories. CPU, DMA and peripherals: ultraembedded and
-//            this project. GPU, GTE, SPU and MDEC: Laxer3a. CD-ROM: PSX_MiSTer (Robert Peip).
-//            Video output: this project.
+//            this project. GPU, GTE, SPU and MDEC: Laxer3a.
+//            CD-ROM and video output: this project.
 //
 // Clocks : clk1x 33.8688 MHz (system), clk2x 67.7376 MHz (DDR3, parts of SPU/MDEC/video),
 //          clkvid (video output, from the PSX_MiSTer video PLL)

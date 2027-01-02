@@ -28,46 +28,47 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
 // SUCH DAMAGE.
 //-----------------------------------------------------------------
-// DMA controller: registers, DPCR priorities, DICR and the transfer of one channel at a time.
-// Based on the PS-FPGA dma. Behaviour and timing follow psx-spx and DMA tests measured on a console.
+// DMA controller, based on the PS-FPGA dma
+// Modified by: Kuba-J
+//
+// Timings from psx-spx and DMA tests measured on a real console.
 module dma
 (
      input           clk_i
     ,input           rst_i
 
-    // registers 1F801080 - 1F8010FF, whole words
+    // registers
     ,input  [  6:0]  cfg_addr_i
     ,input  [ 31:0]  cfg_data_wr_i
     ,input           cfg_rd_i
     ,input           cfg_wr_i
     ,output [ 31:0]  cfg_data_rd_o
-    ,output [ 23:0]  cfg_madr_o         // MADR and BCR of the addressed channel
+    ,output [ 23:0]  cfg_madr_o
     ,output [ 31:0]  cfg_bcr_o
     ,output          irq_o
 
-    // CPU
-    ,input           can_start_i        // bus free, last transfer out
-    ,input           cpu_run_i          // CPU has the bus
+    ,input           can_start_i
+    ,input           cpu_run_i
     ,output          request_o
     ,output          active_o
 
-    // RAM -> device: up to 4 words per request
+    // RAM to device
     ,output          rd_req_o
     ,output [ 22:0]  rd_addr_o
-    ,output [  2:0]  rd_len_o           // words - 1
+    ,output [  2:0]  rd_len_o // words - 1
     ,input           rd_taken_i
     ,input           rd_valid_i
     ,input  [ 31:0]  rd_data_i
 
-    // device -> RAM
+    // device to RAM
     ,output          wr_empty_o
     ,output [ 22:0]  wr_addr_o
     ,output [ 31:0]  wr_data_o
     ,input           wr_pop_i
-    ,output          wr_busy_o          // more words on the way
+    ,output          wr_busy_o
     ,output          wr_near_empty_o
 
-    // device requests
+    // requests
     ,input           mdec_in_dreq_i
     ,input           mdec_out_dreq_i
     ,input           gpu_dreq_i
@@ -93,13 +94,12 @@ module dma
     ,output          cd_rd_o
     ,input  [  7:0]  cd_data_i
 
-    // memory control: 1F801014, 1F801018, 1F801020
+    // 1F801014, 1F801018, 1F801020
     ,input  [ 31:0]  mc_spu_delay_i
     ,input  [ 31:0]  mc_cdrom_delay_i
     ,input  [ 31:0]  mc_com_delay_i
 
-    // state
-    ,output          gpu_wait_o         // channel 2 busy, waiting for its next block
+    ,output          gpu_wait_o
     ,output [  2:0]  ch_o
     ,output          dir_m2p_o
     ,output          working_o
@@ -121,22 +121,20 @@ localparam STATE_RUN   = 3'd3;
 localparam STATE_SLOW  = 3'd4;
 localparam STATE_END   = 3'd5;
 
-// console timing in clocks
-localparam ROW_READ    = 5'd4;      // next DRAM row
+// timing in clocks
+localparam ROW_READ    = 5'd4; // next DRAM row
 localparam ROW_WRITE   = 5'd5;
-localparam REFRESH     = 5'd10;     // once in 256 words
-localparam START_IN    = 8'd4;      // first device read
-localparam LIST_DATA   = 13'd4;     // list node with data
-localparam LIST_END    = 13'd5;     // end of the list
-localparam WAIT_BLOCK  = 8'd1;      // CPU between two blocks
-localparam WAIT_COPY   = 8'd5;      // while the GPU copies to or from VRAM
+localparam REFRESH     = 5'd10; // every 256 words
+localparam START_IN    = 8'd4;
+localparam LIST_DATA   = 13'd4;
+localparam LIST_END    = 13'd5;
+localparam WAIT_BLOCK  = 8'd1;
+localparam WAIT_COPY   = 8'd5;
 localparam WAIT_LIST   = 8'd2;
 
 reg [STATE_W-1:0] state_q;
 
-//-----------------------------------------------------------------
-// Channels
-//-----------------------------------------------------------------
+// channels
 wire [ 6:0]  ch_req_w;
 wire [167:0] ch_madr_w;
 wire [223:0] ch_bcr_w;
@@ -147,7 +145,7 @@ reg  [ 2:0]  ch_q;
 reg          begin_r, madr_wr_r, bc_wr_r, ba_dec_r, wait_set_r, done_r;
 reg  [23:0]  madr_r;
 reg  [ 7:0]  wait_r;
-reg  [16:0]  bc_left_q;         // mode 0: words after this window
+reg  [16:0]  bc_left_q;
 
 genvar g;
 generate
@@ -179,9 +177,7 @@ begin : u_ch
 end
 endgenerate
 
-//-----------------------------------------------------------------
-// 1F8010F0h - DPCR, 1F8010F4h - DICR
-//-----------------------------------------------------------------
+// DPCR, DICR
 reg [31:0] dpcr_q;
 reg [ 6:0] dicr_mode_q, dicr_en_q, dicr_flag_q;
 reg        dicr_force_q, dicr_master_q;
@@ -213,16 +209,13 @@ begin
         dicr_en_q     <= cfg_data_wr_i[22:16];
         dicr_master_q <= cfg_data_wr_i[23];
     end
-    // flags: write 1 to clear, set at the end if the channel and the master enable are on
     dicr_flag_q <= (dicr_flag_q & ~(dicr_wr_w ? cfg_data_wr_i[30:24] : 7'd0)) |
                    ((irq_set_r && dicr_master_q) ? (ch_onehot_w & dicr_en_q) : 7'd0);
 end
 
 assign irq_o = dicr_irq_w;
 
-//-----------------------------------------------------------------
-// Register read
-//-----------------------------------------------------------------
+// register read
 wire [23:0] rd_madr_w = ch_madr_w[cfg_addr_i[6:4]*24 +: 24];
 wire [31:0] rd_bcr_w  = ch_bcr_w[cfg_addr_i[6:4]*32 +: 32];
 wire [31:0] rd_chcr_w = ch_chcr_w[cfg_addr_i[6:4]*32 +: 32];
@@ -252,9 +245,7 @@ begin
 end
 assign cfg_data_rd_o = cfg_rd_q;
 
-//-----------------------------------------------------------------
-// Priority: lowest DPCR number first, then the higher channel
-//-----------------------------------------------------------------
+// priority
 reg [2:0] sel_r;
 reg [3:0] best_r;
 integer i;
@@ -271,7 +262,7 @@ begin
 end
 
 reg       req_q;
-reg [2:0] last_ch_q;        // channel of the last transfer, its RAM writes may still go out
+reg [2:0] last_ch_q;
 wire      start_w = (state_q == STATE_IDLE) && req_q && can_start_i;
 always @ (posedge clk_i )
 if (rst_i)
@@ -287,9 +278,7 @@ begin
     if (start_w) last_ch_q <= ch_q;
 end
 
-//-----------------------------------------------------------------
-// Transfer
-//-----------------------------------------------------------------
+// transfer
 wire [31:0] act_bcr_w  = ch_bcr_w[ch_q*32 +: 32];
 wire [31:0] act_chcr_w = ch_chcr_w[ch_q*32 +: 32];
 wire [23:0] act_madr_w = ch_madr_w[ch_q*24 +: 24];
@@ -297,7 +286,7 @@ wire [23:0] act_madr_w = ch_madr_w[ch_q*24 +: 24];
 wire        m2p_w   = act_chcr_w[0];
 wire        decr_w  = act_chcr_w[1];
 wire [ 1:0] mode_w  = act_chcr_w[10:9];
-// the end marker is only seen when the next node is due
+// list end
 wire        list_w  = (mode_w == MODE2_LIST) && m2p_w && !act_madr_w[23];
 wire        chop_w  = act_chcr_w[8] && (mode_w == MODE0_IMM);
 wire [16:0] bs_w    = {act_bcr_w[15:0] == 16'd0, act_bcr_w[15:0]};
@@ -306,21 +295,21 @@ wire        cut_w   = chop_w && (bs_w > {9'd0, win_w});
 wire [16:0] first_w = cut_w ? {9'd0, win_w} : bs_w;
 wire [ 2:0] first_n_w = decr_w ? 3'd1 : (first_w > 17'd4) ? 3'd4 : first_w[2:0];
 
-reg [23:0] addr_q;          // address of the next word
-reg [16:0] cnt_q;           // words still to move
-reg [23:0] rd_addr_q;       // next RAM read
-reg [16:0] rd_left_q;       // words still to read
-reg [ 1:0] rd_wait_q;       // requests not taken yet
+reg [23:0] addr_q;
+reg [16:0] cnt_q;
+reg [23:0] rd_addr_q;
+reg [16:0] rd_left_q;
+reg [ 1:0] rd_wait_q;
 reg [23:0] next_q;
-reg [12:0] slow_q;          // clocks for DRAM rows and refresh
+reg [12:0] slow_q;
 reg [ 7:0] ref_q;
-reg [ 7:0] tick_q;          // clocks until the next device access
+reg [ 7:0] tick_q;
 reg        half_q;
 reg [ 1:0] byte_q;
 
 wire run_w = (state_q == STATE_RUN);
 
-// --- RAM -> device
+// RAM to device
 wire [31:0] word_w    = rd_data_i;
 wire        word_v_w  = rd_valid_i && run_w && m2p_w && (cnt_q != 17'd0);
 wire [ 7:0] hdr_len_w = word_w[31:24];
@@ -349,8 +338,7 @@ assign mdec_wr_o  = mdec_wr_q;
 assign gpu_wr_o   = gpu_wr_q;
 assign dev_data_o = dev_data_q;
 
-// --- SPU: 16 bit port, own rate
-// 1F801014: bit 29 picks the DMA timing in bits 24-27, otherwise the normal access time is used
+// SPU
 reg  [ 4:0] spu_half_q;
 always @ (posedge clk_i )
     spu_half_q <= mc_spu_delay_i[29] ? ({1'b0, mc_spu_delay_i[27:24]} + 5'd2) :
@@ -358,9 +346,9 @@ always @ (posedge clk_i )
 
 (* ramstyle = "MLAB, no_rw_check" *) reg [31:0] sb_mem [0:15];
 reg [ 3:0] sb_wp_q, sb_rp_q;
-reg [ 4:0] sb_cnt_q;        // words in the buffer
-reg [ 4:0] sb_late_q;       // clocks lost on a slow RAM read, made up with the next words
-reg [ 4:0] sb_res_q;        // words in the buffer or asked for
+reg [ 4:0] sb_cnt_q;
+reg [ 4:0] sb_late_q; // clocks to catch up
+reg [ 4:0] sb_res_q;
 wire sb_push_w = dev_v_w && (ch_q == 3'd4);
 wire spu_wr_w  = (sb_cnt_q != 5'd0) && (tick_q == 8'd0) && !spu_full_i;
 wire sb_pop_w  = spu_wr_w && half_q;
@@ -372,8 +360,7 @@ assign spu_wr_o   = spu_wr_w && (ch_q == 3'd4) && m2p_w;
 assign spu_data_o = half_q ? sb_word_w[31:16] : sb_word_w[15:0];
 always @ (posedge clk_i ) if (sb_push_w) sb_mem[sb_wp_q] <= word_w;
 
-// --- device -> RAM
-// CD: 8 bit port, 1F801018 and 1F801020 give the time of one byte
+// device to RAM
 reg  [ 7:0] cd_byte_q;
 wire [ 7:0] cd_acc_w = {4'd0, mc_cdrom_delay_i[7:4]};
 always @ (posedge clk_i )
@@ -381,8 +368,8 @@ always @ (posedge clk_i )
 
 reg        wf_push_r;
 reg [31:0] wf_data_r;
-reg        dev_go_r;        // one device access this clock
-reg        dev_last_r;      // it completes a word
+reg        dev_go_r;
+reg        dev_last_r;
 reg [31:0] shift_q;
 
 wire wf_room_w;
@@ -404,7 +391,6 @@ begin
     wf_push_r = dev_go_r && dev_last_r;
 end
 
-// the first access of a slow device
 wire [7:0] dev_first_w = (ch_q == 3'd3) ? cd_acc_w : (ch_q == 3'd4) ? ({3'd0, spu_half_q} - 8'd3) :
                           (ch_q == 3'd6) ? 8'hff : 8'd0;
 
@@ -413,7 +399,7 @@ assign gpu_rd_o  = dev_go_r && (ch_q == 3'd2);
 assign cd_rd_o   = dev_go_r && (ch_q == 3'd3);
 assign spu_rd_o  = dev_go_r && (ch_q == 3'd4);
 
-// write FIFO, addresses above the 8 MB RAM area are not written
+// write fifo
 (* ramstyle = "MLAB, no_rw_check" *) reg [52:0] wf_mem [0:31];
 reg [ 4:0] wf_wp_q, wf_rp_q;
 reg [ 5:0] wf_cnt_q;
@@ -438,22 +424,18 @@ begin
     wf_cnt_q <= wf_cnt_q + {5'd0, wf_wr_w} - {5'd0, wr_pop_i};
 end
 
-// --- one word moved
 wire        move_w    = m2p_w ? dev_v_w : wf_push_r;
 wire [23:0] addr_n_w  = decr_w ? (addr_q - 24'd4) : (addr_q + 24'd4);
-// the SPU is slower than the RAM, rows and refresh fit in between
 wire        row_w     = move_w && (ch_q != 3'd4) && (cnt_q != 17'd1) && (addr_n_w[10] != addr_q[10]);
-// a CD word takes longer, so more refreshes per word
 wire [ 8:0] ref_n_w   = {1'b0, ref_q} + ((ch_q == 3'd3) ? 9'd8 : 9'd1);
 wire        ref_w     = move_w && (ch_q != 3'd4) && (ref_n_w[8]);
 wire [ 4:0] extra_w   = (row_w ? (m2p_w ? ROW_READ : ROW_WRITE) : 5'd0) + (ref_w ? REFRESH : 5'd0);
 
-// clocks lost on a slow SDRAM read count as row and refresh time
 wire        late_w    = run_w && m2p_w && (cnt_q != 17'd0) && !rd_valid_i && (slow_q != 13'd0);
 
 wire        all_moved_w = (cnt_q == 17'd0) && (ch_q != 3'd4 || !m2p_w || sb_cnt_q == 5'd0);
 
-// --- end of a block
+// end of block
 wire last_w  = all_moved_w || (move_w && (cnt_q == 17'd1) && (ch_q != 3'd4));
 wire slow_w  = m2p_w && (slow_q != 13'd0 || extra_w != 5'd0);
 wire end_w   = ((state_q == STATE_RUN) && last_w && !slow_w) ||
@@ -529,7 +511,6 @@ begin
     rd_req_q <= 1'b0;
     if (tick_q != 8'd0) tick_q <= tick_q - 8'd1;
 
-    // RAM reads
     if (rd_go_w)
     begin
         rd_req_q      <= 1'b1;
@@ -540,7 +521,6 @@ begin
     end
     rd_wait_q <= rd_wait_q + {1'b0, rd_go_w || (start_w && m2p_w && !(mode_w == MODE2_LIST && !list_w))} - {1'b0, rd_taken_i};
 
-    // words
     if (move_w)
     begin
         addr_q <= addr_n_w;
@@ -550,7 +530,7 @@ begin
     if (m2p_w)
         slow_q <= slow_q + {8'd0, extra_w} - ((state_q == STATE_SLOW || late_w) ? 13'd1 : 13'd0);
 
-    // device -> RAM
+    // device to RAM
     if (dev_go_r)
     begin
         shift_q <= (ch_q == 3'd3) ? {cd_data_i, shift_q[31:8]} : {spu_data_i, shift_q[31:16]};
@@ -560,7 +540,6 @@ begin
                                       (ch_q == 3'd4) ? ({3'd0, spu_half_q} - 8'd1) : 8'd0);
     end
 
-    // SPU write buffer
     if (sb_push_w) sb_wp_q <= sb_wp_q + 4'd1;
     if (sb_pop_w)  sb_rp_q <= sb_rp_q + 4'd1;
     sb_cnt_q <= sb_cnt_q + {4'd0, sb_push_w} - {4'd0, sb_pop_w};
@@ -587,7 +566,6 @@ begin
         if (mode_w == MODE0_IMM && !chop_w) ref_q <= 8'd32;
         half_q    <= 1'b0;
         byte_q    <= 2'd0;
-        // the SPU counts from the start, so a slow RAM read does not add to it
         tick_q    <= !m2p_w ? (START_IN + dev_first_w) : (ch_q == 3'd4) ? ({3'd0, spu_half_q} + 8'd3) : 8'd0;
         if (mode_w == MODE2_LIST)
         begin
@@ -602,7 +580,6 @@ begin
         end
         else
         begin
-            // first read right away
             rd_req_q      <= m2p_w;
             rd_req_addr_q <= {act_madr_w[22:2], 2'b00};
             rd_req_len_q  <= first_n_w - 3'd1;
@@ -615,7 +592,6 @@ begin
     STATE_DESC:
         if (rd_valid_i)
         begin
-            // three data words follow right behind the header
             next_q    <= word_w[23:0];
             cnt_q     <= {9'd0, hdr_len_w};
             addr_q    <= addr_q + 24'd4;

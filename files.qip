@@ -120,14 +120,6 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/psf_top.v
 set_global_assignment -name VERILOG_FILE rtl/psfpga/top/ram_split.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/psfpga/top/resync.v
 
-# --- PSX_MiSTer (Robert Peip) modules
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/dpram.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/SyncFifo.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/SyncFifoFallThrough.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/cd_xa_zigzag.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/cd_xa.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/psf/cd_top.sv
-
 # --- MiSTer port
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/psf_bus_seq.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/psf_cdrom.sv

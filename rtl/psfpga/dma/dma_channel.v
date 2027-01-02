@@ -28,11 +28,11 @@
 // THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
 // SUCH DAMAGE.
 //-----------------------------------------------------------------
-// Register set of one DMA channel (MADR, BCR, CHCR) and its request.
-// Based on the PS-FPGA dma_channel; the transfer itself runs in dma.v, one channel at a time.
+// DMA channel registers, based on the PS-FPGA dma_channel
+// Modified by: Kuba-J
 module dma_channel
 #(
-     parameter OTC = 0              // channel 6: only CHCR bits 24, 28, 30 can be written
+     parameter OTC = 0 // channel 6
 )
 (
      input           clk_i
@@ -41,17 +41,17 @@ module dma_channel
     ,input  [  3:0]  cfg_addr_i
     ,input  [ 31:0]  cfg_data_i
     ,input           dreq_i
-    ,input           cpu_run_i          // CPU has the bus
+    ,input           cpu_run_i
 
-    ,input           begin_i            // transfer starts
-    ,input           madr_wr_i          // new address after a block
+    ,input           begin_i
+    ,input           madr_wr_i
     ,input  [ 23:0]  madr_i
-    ,input           bc_wr_i            // new word count after a chopping window
+    ,input           bc_wr_i
     ,input  [ 15:0]  bc_i
-    ,input           ba_dec_i           // one block done
-    ,input           wait_set_i         // leave the bus to the CPU for wait_i clocks
+    ,input           ba_dec_i
+    ,input           wait_set_i
     ,input  [  7:0]  wait_i
-    ,input           done_i             // whole transfer done
+    ,input           done_i
 
     ,output [ 23:0]  madr_o
     ,output [ 31:0]  bcr_o
@@ -69,7 +69,7 @@ reg        dir_m2p_q, decr_q, chop_q;
 reg [ 1:0] sync_mode_q;
 reg [ 2:0] dma_win_q, cpu_win_q;
 reg        busy_q, trigger_q, pause_q, snoop_q;
-reg        running_q;       // mode 0: started, goes on without a new request
+reg        running_q; // mode 0 started
 reg [ 7:0] wait_q;
 
 wire chcr_wr_w = cfg_wr_i && (cfg_addr_i[3:2] == 2'd2);
@@ -122,7 +122,7 @@ begin
         trigger_q   <= cfg_data_i[28];
         snoop_q     <= cfg_data_i[30];
         running_q   <= 1'b0;
-        wait_q      <= 8'd2;        // the CPU goes on for a clock
+        wait_q      <= 8'd2;
         if (OTC == 0)
         begin
             dir_m2p_q   <= cfg_data_i[0];
@@ -141,7 +141,7 @@ assign bcr_o  = {ba_q, bs_q};
 assign chcr_o = {1'b0, snoop_q, pause_q, trigger_q, 3'b0, busy_q, 1'b0, cpu_win_q, 1'b0, dma_win_q,
                  5'b0, sync_mode_q, chop_q, 6'b0, decr_q, dir_m2p_q};
 
-// Mode 0 runs on after its start, modes 1 and 2 ask the device again for every block
+// modes 1 and 2 wait for a request before every block
 wire start_w = dreq_i || trigger_q || (running_q && sync_mode_q == MODE0_IMM);
 assign request_o = busy_q && start_w && (wait_q == 8'd0 || (wait_q == 8'd1 && cpu_run_i)) && !(pause_q && trigger_q && sync_mode_q == MODE0_IMM);
 
